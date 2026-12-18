@@ -1,0 +1,7 @@
+{
+    "subscriptionId":  "4117bee2-71e9-487c-a2dd-0a671838d2f2",
+    "resourceGroup":  "rg-arcmonitor-poc",
+    "region":  "indonesiacentral",
+    "resourcePrefix":  "arcmnr",
+    "hostVmSize":  "Standard_E8s_v6"
+}

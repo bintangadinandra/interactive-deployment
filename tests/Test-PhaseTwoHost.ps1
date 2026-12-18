@@ -1,0 +1,345 @@
+# OFFLINE ONLY. Guest, firewall, disk and process commands are mocked.
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+. "$root\shared\Common.ps1"
+. "$root\shared\PhaseTwo.ps1"
+$global:PhaseTwoHostTest = @{
+    passed = 0; failed = 0; ip = '192.168.100.11'; gateway = $true; https = $true; imds = $false
+    rule = $null; address = '169.254.169.254'; mutations = 0; ram = 8GB; vmState = 'Running'
+    networkCount = 1; formats = 0; ambiguous = $false; started = 0; stopped = @(); reusedPid = $false; cleanupFails = $false
+    sqlInstalled = $false; sqlEdition = 'Developer Edition (64-bit)'; sqlMajor = 15; sqlSetups = 0
+    sqlSignature = 'Valid'; sqlSetupProductVersion = '15.0.2000.5'
+    rawDisk = $null; diskChanges = @(); keepReadOnly = $false
+    collectorState = 'Running'; collectorLogs = @(); collectorErrors = @(); collectorJson = '{"PhysicalMB":12288}'
+    collectorStartOnSleep = $false
+}
+function Assert([bool]$Value, [string]$Message) { if (-not $Value) { throw $Message } }
+function Assert-Throws([scriptblock]$Action, [string]$Pattern) {
+    $failure = $null
+    try { & $Action | Out-Null } catch { $failure = $_.Exception.Message }
+    Assert ($failure -and $failure -match $Pattern) "Expected '$Pattern'; received '$failure'."
+}
+function Test([string]$Name, [scriptblock]$Action) {
+    try { & $Action; $global:PhaseTwoHostTest.passed++; Write-Host "PASS $Name" }
+    catch { $global:PhaseTwoHostTest.failed++; Write-Host "FAIL ${Name}: $($_.Exception.Message)" -ForegroundColor Red }
+}
+function Get-NetIPAddress { param([string]$AddressFamily); return @{ IPAddress = $global:PhaseTwoHostTest.ip } }
+function Get-NetRoute { param([string]$AddressFamily, [string]$DestinationPrefix); if ($global:PhaseTwoHostTest.gateway) { @{ NextHop = '192.168.100.1' } } }
+function Test-NetConnection {
+    param([string]$ComputerName, [int]$Port, [string]$InformationLevel, [string]$WarningAction)
+    if ($ComputerName -eq '169.254.169.254') { return $global:PhaseTwoHostTest.imds }
+    return $global:PhaseTwoHostTest.https
+}
+function Get-ChildItem {
+    param([string]$Path, [string]$Filter, [switch]$Recurse, [switch]$File)
+    if ($Path -eq 'C:\Windows\Panther') { return @() }
+    if ($Path -eq 'C:\HV-Demo\logs\sql-memory-*.json') { return $global:PhaseTwoHostTest.collectorLogs }
+    throw 'Unexpected child-item query.'
+}
+function Get-Content {
+    param([string]$LiteralPath, [int]$Tail)
+    if ($LiteralPath -eq 'C:\HV-Demo\logs\sql-memory-test.json') { return $global:PhaseTwoHostTest.collectorJson }
+    if ($LiteralPath -eq 'C:\HV-Demo\logs\collector-errors.log') { return $global:PhaseTwoHostTest.collectorErrors }
+    throw 'Unexpected collector content query.'
+}
+function Test-Path {
+    param([string]$LiteralPath)
+    if ($LiteralPath -eq 'C:\HV-Demo\logs\collector-errors.log') { return $global:PhaseTwoHostTest.collectorErrors.Count -gt 0 }
+    return (Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath)
+}
+function Get-ScheduledTask { param($TaskName); return @{ State = $global:PhaseTwoHostTest.collectorState } }
+function Get-ScheduledTaskInfo { param($TaskName); return @{ LastTaskResult = 267011; LastRunTime = [datetime]'1999-11-29T17:00:00' } }
+function Get-NetFirewallRule { param([string]$Name, [string]$ErrorAction); return $global:PhaseTwoHostTest.rule }
+function Get-NetFirewallAddressFilter { param([Parameter(ValueFromPipeline = $true)]$InputObject); process { return @{ RemoteAddress = $global:PhaseTwoHostTest.address } } }
+function New-NetFirewallRule {
+    param($Name, $DisplayName, $Enabled, $Profile, $Direction, $Action, $RemoteAddress)
+    Assert ($Name -eq 'BlockAzureIMDS' -and $RemoteAddress -eq '169.254.169.254' -and $Direction -eq 'Outbound') 'Wrong firewall mutation.'
+    $global:PhaseTwoHostTest.mutations++
+}
+function Get-WindowsFeature { param($Name); return @{ Installed = $true } }
+function Get-VMSwitch { param($Name); return @{ SwitchType = 'Internal' } }
+function Get-NetNat { param($Name); return @{ InternalIPInterfaceAddressPrefix = '192.168.100.0/24' } }
+function Get-VM {
+    param($Name)
+    return @{
+        State = $global:PhaseTwoHostTest.vmState; Generation = 2; ProcessorCount = 4
+        MemoryStartup = $(if ($Name -eq 'SQL2019-GUEST') { 12GB } else { $global:PhaseTwoHostTest.ram })
+        DynamicMemoryEnabled = $false; AutomaticStopAction = 'Save'; AutomaticStartAction = 'Start'
+    }
+}
+function Get-VMNetworkAdapter { param($VMName); for ($i = 0; $i -lt $global:PhaseTwoHostTest.networkCount; $i++) { @{ SwitchName = 'VmNAT' } } }
+function Get-Volume {
+    param($DriveLetter, $ErrorAction)
+    if (-not $global:PhaseTwoHostTest.ambiguous -and -not $global:PhaseTwoHostTest.rawDisk) { return @{ FileSystem = 'NTFS'; FileSystemLabel = 'UNRELATED'; AllocationUnitSize = 65536 } }
+}
+function Get-Partition { param($DriveLetter); return @{ DiskNumber = 1 } }
+function Get-Disk {
+    param([Parameter(ValueFromPipeline = $true)]$InputObject, [int]$Number)
+    process {
+        if ($global:PhaseTwoHostTest.rawDisk) { return $global:PhaseTwoHostTest.rawDisk.Clone() }
+        elseif ($global:PhaseTwoHostTest.ambiguous) {
+            foreach ($i in 1, 2) { @{ IsBoot = $false; IsSystem = $false; PartitionStyle = 'RAW'; Size = 64GB; Number = $i } }
+        }
+        else { @{ IsBoot = $false; IsSystem = $false; PartitionStyle = 'GPT'; Size = 64GB; LogicalSectorSize = 512; PhysicalSectorSize = 4096 } }
+    }
+}
+function Set-Disk {
+    param([int]$Number, [bool]$IsOffline, [bool]$IsReadOnly)
+    Assert ($global:PhaseTwoHostTest.rawDisk -and $Number -eq 1) 'Unexpected disk attribute change.'
+    $global:PhaseTwoHostTest.diskChanges += $PSBoundParameters.Keys -join ','
+    if ($PSBoundParameters.ContainsKey('IsOffline')) { $global:PhaseTwoHostTest.rawDisk.IsOffline = $IsOffline }
+    if ($PSBoundParameters.ContainsKey('IsReadOnly') -and -not $global:PhaseTwoHostTest.keepReadOnly) { $global:PhaseTwoHostTest.rawDisk.IsReadOnly = $IsReadOnly }
+}
+function Initialize-Disk {
+    $global:PhaseTwoHostTest.formats++
+    if ($global:PhaseTwoHostTest.rawDisk) {
+        Assert (-not $global:PhaseTwoHostTest.rawDisk.IsReadOnly -and -not $global:PhaseTwoHostTest.rawDisk.IsOffline) 'Initialization attempted before disk was writable/online.'
+        throw 'Reached approved initialization.'
+    }
+    throw 'Unexpected disk initialization.'
+}
+function Format-Volume { $global:PhaseTwoHostTest.formats++; throw 'Unexpected disk formatting.' }
+function Get-Credential {
+    param($UserName, $Message)
+    return (New-Object Management.Automation.PSCredential('labadmin', (ConvertTo-SecureString 'OfflineTestOnly!' -AsPlainText -Force)))
+}
+function Start-Process {
+    param($FilePath, $ArgumentList, $WindowStyle, [switch]$PassThru, [switch]$Wait)
+    if ($FilePath -like '*setup.exe') {
+        Assert ($ArgumentList -contains '/IACCEPTSQLSERVERLICENSETERMS') 'SQL license terms flag missing.'
+        $global:PhaseTwoHostTest.sqlSetups++
+        return @{ ExitCode = 0 }
+    }
+    Assert ($FilePath -eq 'powershell.exe') 'Unexpected worker executable.'
+    $global:PhaseTwoHostTest.started++
+    return @{ Id = $global:PhaseTwoHostTest.started; StartTime = [datetime]'2026-01-01T00:00:00Z' }
+}
+function Get-Process {
+    param($Id, $ErrorAction)
+    return @{ Id = $Id; ProcessName = 'powershell'; StartTime = $(if ($global:PhaseTwoHostTest.reusedPid) { [datetime]'2026-01-02T00:00:00Z' } else { [datetime]'2026-01-01T00:00:00Z' }) }
+}
+function Stop-Process {
+    param($Id, [switch]$Force, $ErrorAction)
+    if ($global:PhaseTwoHostTest.cleanupFails -and $Id -eq 1) { throw 'Mock cleanup failure.' }
+    $global:PhaseTwoHostTest.stopped += $Id
+}
+function Start-Sleep {
+    param($Seconds)
+    if ($global:PhaseTwoHostTest.collectorStartOnSleep) {
+        $global:PhaseTwoHostTest.collectorState = 'Running'
+        $global:PhaseTwoHostTest.collectorStartOnSleep = $false
+    }
+}
+function Invoke-Command {
+    param($VMName, $Credential, $ArgumentList, [scriptblock]$ScriptBlock)
+    Assert ($VMName -in 'WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01') 'CPU scene touched SQL or RHEL.'
+    & $ScriptBlock @ArgumentList
+}
+function Get-Service { param($Name, $ErrorAction); if ($global:PhaseTwoHostTest.sqlInstalled) { return @{ Status = 'Running' } } }
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('hv-phase-two-host-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path "$fixture\assets" -Force | Out-Null
+Copy-Item -LiteralPath "$root\host\PhaseTwoSql.ps1" -Destination $fixture
+Copy-Item -LiteralPath "$(Split-Path -Parent $root)\lab-kit\guest-sql.ps1" -Destination "$fixture\assets"
+$originalName = $env:COMPUTERNAME
+try {
+    $testMachineName = [Net.Dns]::GetHostName()
+    Test 'Windows verification rejects incorrect guest IP before mutation' {
+        Assert-Throws { & "$root\host\PhaseTwoWindows.ps1" -Action Verify -ExpectedName $testMachineName -ExpectedIp '192.168.100.12' } 'IPv4'
+        Assert ($global:PhaseTwoHostTest.mutations -eq 0) 'Verification mutated firewall.'
+    }
+    Test 'Windows verification requires the planned gateway' {
+        $global:PhaseTwoHostTest.gateway = $false
+        Assert-Throws { & "$root\host\PhaseTwoWindows.ps1" -Action Verify -ExpectedName $testMachineName -ExpectedIp '192.168.100.11' } 'gateway'
+        $global:PhaseTwoHostTest.gateway = $true
+    }
+    Test 'Windows preparation creates only the narrow metadata block' {
+        & "$root\host\PhaseTwoWindows.ps1" -Action Prepare -ExpectedName $testMachineName -ExpectedIp '192.168.100.11'
+        Assert ($global:PhaseTwoHostTest.mutations -eq 1) 'Expected one firewall creation.'
+    }
+    Test 'Existing incompatible metadata rule is never overwritten' {
+        $global:PhaseTwoHostTest.rule = @{ Enabled = 'True'; Direction = 'Inbound'; Action = 'Block'; Profile = 'Any' }
+        Assert-Throws { & "$root\host\PhaseTwoWindows.ps1" -Action Prepare -ExpectedName $testMachineName -ExpectedIp '192.168.100.11' } 'differs'
+        Assert ($global:PhaseTwoHostTest.mutations -eq 1) 'Incompatible rule was overwritten.'
+    }
+    Test 'Existing correct metadata rule is verified without changes' {
+        $global:PhaseTwoHostTest.rule.Direction = 'Outbound'
+        & "$root\host\PhaseTwoWindows.ps1" -Action Prepare -ExpectedName $testMachineName -ExpectedIp '192.168.100.11'
+        Assert ($global:PhaseTwoHostTest.mutations -eq 1) 'Existing rule was recreated.'
+    }
+    Test 'Preparation fails when IMDS remains reachable' {
+        $global:PhaseTwoHostTest.imds = $true
+        Assert-Throws { & "$root\host\PhaseTwoWindows.ps1" -Action Prepare -ExpectedName $testMachineName -ExpectedIp '192.168.100.11' } 'IMDS remains'
+        $global:PhaseTwoHostTest.imds = $false
+    }
+    $tokens = $null; $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile("$root\host\Invoke-PhaseTwoHost.ps1", [ref]$tokens, [ref]$errors)
+    Test 'CPU monitoring prerequisite accepts older verification but rejects a missing proof' {
+        $guard = $ast.Find({
+            param($node)
+            $node -is [Management.Automation.Language.IfStatementAst] -and
+            $node.Clauses[0].Item1.Extent.Text -match 'monitoringVerifiedUtc'
+        }, $true)
+        Assert ($null -ne $guard) 'CPU monitoring prerequisite was removed entirely.'
+        $check = [scriptblock]::Create($guard.Extent.Text)
+        $plan = @{ monitoringVerifiedUtc = [datetime]::UtcNow.AddDays(-7).ToString('o') }
+        & $check
+        $plan.monitoringVerifiedUtc = $null
+        Assert-Throws { & $check } 'Monitoring has not been verified'
+    }
+    $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-HostEstate' }, $true)
+    . ([scriptblock]::Create($definition.Extent.Text))
+    $plan = @{ hostName = 'vm-demo' }
+    Test 'Host estate accepts the five correctly sized running guests' { Assert-HostEstate }
+    Test 'Host estate rejects stopped guests and additional adapters' {
+        $global:PhaseTwoHostTest.vmState = 'Off'
+        Assert-Throws { Assert-HostEstate } 'configuration'
+        $global:PhaseTwoHostTest.vmState = 'Running'; $global:PhaseTwoHostTest.networkCount = 2
+        Assert-Throws { Assert-HostEstate } 'configuration'
+        $global:PhaseTwoHostTest.networkCount = 1
+    }
+    $env:COMPUTERNAME = 'SQL2019-GUEST'
+    . "$(Split-Path -Parent $root)\lab-kit\guest-sql.ps1"
+    Test 'Collector waits for delayed task start and accepts a fresh parseable row' {
+        $global:PhaseTwoHostTest.collectorLogs = @([pscustomobject]@{
+            FullName = 'C:\HV-Demo\logs\sql-memory-test.json'; Length = 24
+            LastWriteTimeUtc = [datetime]::UtcNow
+        })
+        $global:PhaseTwoHostTest.collectorState = 'Ready'
+        $global:PhaseTwoHostTest.collectorStartOnSleep = $true
+        $log = Wait-LabSqlMemoryCollector -StartedUtc ([datetime]::UtcNow.AddSeconds(-1))
+        Assert ($log.FullName -eq 'C:\HV-Demo\logs\sql-memory-test.json') 'Collector did not accept fresh output.'
+    }
+    Test 'Collector does not accept an old log just because the task is running' {
+        $global:PhaseTwoHostTest.collectorLogs[0].LastWriteTimeUtc = [datetime]::UtcNow.AddHours(-1)
+        Assert-Throws { Wait-LabSqlMemoryCollector -StartedUtc ([datetime]::UtcNow) -TimeoutSeconds 0 } 'freshLog=False'
+    }
+    Test 'Never-run collector reports exact task result rather than suggesting SQL reinstall' {
+        $global:PhaseTwoHostTest.collectorLogs = @()
+        $global:PhaseTwoHostTest.collectorState = 'Ready'
+        Assert-Throws { Wait-LabSqlMemoryCollector -StartedUtc ([datetime]::UtcNow) -TimeoutSeconds 0 } 'LastTaskResult=0x00041303'
+        $global:PhaseTwoHostTest.collectorErrors = @('SQL login test error')
+        Assert-Throws { Wait-LabSqlMemoryCollector -StartedUtc ([datetime]::UtcNow) -TimeoutSeconds 0 } 'SQL login test error'
+        $global:PhaseTwoHostTest.collectorErrors = @()
+    }
+    Test 'Collector rejects malformed JSON even when the task and timestamp look healthy' {
+        $global:PhaseTwoHostTest.collectorState = 'Running'
+        $global:PhaseTwoHostTest.collectorLogs = @([pscustomobject]@{
+            FullName = 'C:\HV-Demo\logs\sql-memory-test.json'; Length = 24
+            LastWriteTimeUtc = [datetime]::UtcNow
+        })
+        $global:PhaseTwoHostTest.collectorJson = '{invalid'
+        Assert-Throws { Wait-LabSqlMemoryCollector -StartedUtc ([datetime]::UtcNow.AddSeconds(-1)) -TimeoutSeconds 0 } 'JSON|Invalid|primitive'
+        $global:PhaseTwoHostTest.collectorJson = '{"PhysicalMB":12288}'
+    }
+    Test 'Developer is opt-in and SQL 2019 edition/version validation stays strict' {
+        Assert-LabSql2019Edition -Edition 'Developer Edition (64-bit)' -Major 15 -SqlEdition Developer
+        Assert-LabSql2019Edition -Edition 'Enterprise Edition: Core-based Licensing (64-bit)' -Major 15
+        Assert-Throws { Assert-LabSql2019Edition -Edition 'Developer Edition (64-bit)' -Major 15 } 'Expected SQL Server 2019 EnterpriseCore'
+        Assert-Throws { Assert-LabSql2019Edition -Edition 'Enterprise Evaluation Edition (64-bit)' -Major 15 -SqlEdition Developer } 'Expected SQL Server 2019 Developer'
+        Assert-Throws { Assert-LabSql2019Edition -Edition 'Developer Edition (64-bit)' -Major 16 -SqlEdition Developer } 'major 16'
+    }
+    Test 'SQL never reformats an unrelated existing E volume' {
+        Assert-Throws { & "$fixture\PhaseTwoSql.ps1" } 'No reformat'
+        Assert ($global:PhaseTwoHostTest.formats -eq 0) 'Existing volume was formatted.'
+        Assert ($global:PhaseTwoHostTest.diskChanges.Count -eq 0) 'Existing volume disk attributes were changed.'
+    }
+    Test 'SQL refuses ambiguous blank disks' {
+        $global:PhaseTwoHostTest.ambiguous = $true
+        Assert-Throws { & "$fixture\PhaseTwoSql.ps1" } 'exactly one blank'
+        Assert ($global:PhaseTwoHostTest.formats -eq 0) 'Ambiguous disk was initialized.'
+        Assert ($global:PhaseTwoHostTest.diskChanges.Count -eq 0) 'Ambiguous disk attributes were changed.'
+    }
+    Test 'Unique blank SQL disk is brought online and made writable before initialization' {
+        $global:PhaseTwoHostTest.ambiguous = $false
+        $global:PhaseTwoHostTest.rawDisk = @{
+            Number = 1; UniqueId = 'sql-data-test'; Size = 64GB; PartitionStyle = 'RAW'
+            IsBoot = $false; IsSystem = $false; IsOffline = $true; IsReadOnly = $true
+        }
+        Assert-Throws { & "$fixture\PhaseTwoSql.ps1" } 'Reached approved initialization'
+        Assert ($global:PhaseTwoHostTest.diskChanges.Count -eq 2) 'Expected targeted online and read-only attribute updates.'
+        Assert ($global:PhaseTwoHostTest.formats -eq 1) 'Writable blank disk did not reach initialization.'
+    }
+    Test 'Read-only disk that cannot be made writable is never initialized' {
+        $global:PhaseTwoHostTest.rawDisk.IsReadOnly = $true
+        $global:PhaseTwoHostTest.keepReadOnly = $true
+        $before = $global:PhaseTwoHostTest.formats
+        Assert-Throws { & "$fixture\PhaseTwoSql.ps1" } 'No initialization performed'
+        Assert ($global:PhaseTwoHostTest.formats -eq $before) 'Still-read-only disk was initialized.'
+        $global:PhaseTwoHostTest.keepReadOnly = $false
+        $global:PhaseTwoHostTest.rawDisk = $null
+    }
+    $installerAst = [Management.Automation.Language.Parser]::ParseFile(
+        "$(Split-Path -Parent $root)\lab-kit\Install-LabSql2019.ps1", [ref]$tokens, [ref]$errors)
+    # Keep the real installer flow; the already-loaded SQL helper is replaced only at the database boundary.
+    $installerBody = @($installerAst.EndBlock.Statements | Where-Object {
+        $_ -isnot [Management.Automation.Language.PipelineAst] -or
+        $_.PipelineElements[0] -isnot [Management.Automation.Language.CommandAst] -or
+        $_.PipelineElements[0].InvocationOperator -ne [Management.Automation.Language.TokenKind]::Dot
+    } | ForEach-Object { $_.Extent.Text }) -join "`n"
+    $installer = [scriptblock]::Create($installerAst.ParamBlock.Extent.Text + "`n" + $installerBody)
+    function Invoke-LabSql {
+        param($Query)
+        if ($Query -like 'SELECT*') { return [pscustomobject]@{ Edition = $global:PhaseTwoHostTest.sqlEdition; Major = $global:PhaseTwoHostTest.sqlMajor; Version = '15.0.2000.5' } }
+    }
+    function Get-AuthenticodeSignature {
+        param($FilePath)
+        return @{ Status = $global:PhaseTwoHostTest.sqlSignature; SignerCertificate = @{ Subject = 'O=Microsoft Corporation' } }
+    }
+    function Get-Item {
+        param($Path)
+        return @{ VersionInfo = @{
+            FileMajorPart = 2019; FileMinorPart = 150; FileVersion = '2019.0150.2000.05 ((SQLServer).190924-2033)'
+            ProductVersion = $global:PhaseTwoHostTest.sqlSetupProductVersion
+        } }
+    }
+    function New-Item { param($Path, $ItemType, [switch]$Force); Assert ($Path -like 'E:\*' -or $Path -like 'L:\*') 'Unexpected SQL folder.' }
+    function Set-Service { param($Name, $StartupType) }
+    function Start-Service { param($Name) }
+    Test 'SQL installer accepts Developer media only when explicitly selected' {
+        $result = & $installer -MediaPath $fixture -SqlEdition Developer
+        Assert ($global:PhaseTwoHostTest.sqlSetups -eq 1 -and $result.Edition -eq 'Developer Edition (64-bit)' -and $result.RestartRequired -eq $false) 'Developer install was not validated.'
+        Assert-Throws { & $installer -MediaPath $fixture } 'Expected SQL Server 2019 EnterpriseCore'
+    }
+    Test 'SQL installer preserves signature/version checks in Developer mode' {
+        $before = $global:PhaseTwoHostTest.sqlSetups
+        $global:PhaseTwoHostTest.sqlSignature = 'NotSigned'
+        Assert-Throws { & $installer -MediaPath $fixture -SqlEdition Developer } 'signature'
+        $global:PhaseTwoHostTest.sqlSignature = 'Valid'; $global:PhaseTwoHostTest.sqlSetupProductVersion = '16.0.1000.6'
+        Assert-Throws { & $installer -MediaPath $fixture -SqlEdition Developer } 'not SQL Server 2019'
+        $global:PhaseTwoHostTest.sqlSetupProductVersion = 'unknown'
+        Assert-Throws { & $installer -MediaPath $fixture -SqlEdition Developer } 'not SQL Server 2019'
+        Assert ($global:PhaseTwoHostTest.sqlSetups -eq $before) 'Invalid installer was launched.'
+        $global:PhaseTwoHostTest.sqlSetupProductVersion = '15.0.2000.5'
+    }
+    Test 'Matching installed Developer is verified without reinstall; mismatches fail' {
+        $global:PhaseTwoHostTest.sqlInstalled = $true
+        $before = $global:PhaseTwoHostTest.sqlSetups
+        & $installer -MediaPath $fixture -SqlEdition Developer | Out-Null
+        Assert-Throws { & $installer -MediaPath $fixture } 'Expected SQL Server 2019 EnterpriseCore'
+        Assert ($global:PhaseTwoHostTest.sqlSetups -eq $before) 'Existing engine was reinstalled.'
+        $global:PhaseTwoHostTest.sqlInstalled = $false
+    }
+    $env:COMPUTERNAME = 'vm-demo'
+    $cpu = Join-Path (Split-Path -Parent $root) 'lab-kit\Start-LabCpuScene.ps1'
+    Test 'CPU scene starts twelve workers only on Windows neighbours and cleans their exact PIDs' {
+        & $cpu -ExpectedHostName vm-demo -Seconds 30
+        Assert ($global:PhaseTwoHostTest.started -eq 12 -and $global:PhaseTwoHostTest.stopped.Count -eq 12) 'Wrong worker/cleanup count.'
+    }
+    Test 'CPU cleanup never kills a reused PID' {
+        $global:PhaseTwoHostTest.reusedPid = $true
+        $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+        & $cpu -ExpectedHostName vm-demo -Seconds 30
+        Assert ($global:PhaseTwoHostTest.stopped.Count -eq 0) 'Reused PIDs were killed.'
+        $global:PhaseTwoHostTest.reusedPid = $false
+    }
+    Test 'CPU cleanup failure is explicit rather than a Completed-shaped result' {
+        $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.cleanupFails = $true
+        Assert-Throws { & $cpu -ExpectedHostName vm-demo -Seconds 30 } 'cleanup could not be verified'
+    }
+}
+finally {
+    $env:COMPUTERNAME = $originalName
+    Remove-Item -LiteralPath $fixture -Recurse -Force
+    Write-Host "Phase two host: $($global:PhaseTwoHostTest.passed) passed; $($global:PhaseTwoHostTest.failed) failed."
+}
+if ($global:PhaseTwoHostTest.failed) { throw 'Phase-two host offline tests failed.' }
