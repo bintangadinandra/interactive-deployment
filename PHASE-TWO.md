@@ -130,6 +130,10 @@ sign-ins.
    receipt reader; the host user gets bundle reader and receipt contributor.
    A shared identity has the combined permissions. RBAC can take several minutes
    to propagate; retry after propagation, not with account keys or SAS tokens.
+   Automatic operator discovery uses Microsoft Graph `/me` with the selected
+   subscription's authentication context. If your tenant disallows this lookup,
+   supply your approved Entra user object ID with `-OperatorPrincipalId`;
+   lookup failures never provision resources or silently select another user.
 
 3. Bootstrap an up-to-date checkout and Azure CLI **once on the host** through
    an approved method. The checkout supplies the transfer script and its shared

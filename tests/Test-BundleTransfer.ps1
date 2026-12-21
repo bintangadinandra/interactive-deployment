@@ -39,6 +39,7 @@ $script:account = [pscustomobject]@{
 }
 $script:publicContainer = $false
 $script:wrongTenant = $false
+$script:graphFails = $false
 function Assert([bool]$Value, [string]$Message) { if (-not $Value) { throw $Message } }
 function Assert-Throws([scriptblock]$Action, [string]$Pattern) {
     $failure = $null
@@ -62,7 +63,6 @@ function az {
         'account show' {
             @{ id = $plan.subscriptionId; tenantId = $(if ($script:wrongTenant) { [guid]::NewGuid().ToString() } else { $plan.tenantId }); state = 'Enabled' }; break
         }
-        'ad signed-in-user' { @{ id = '33333333-3333-3333-3333-333333333333' }; break }
         'storage account' {
             switch ($a[2]) {
                 list { ConvertTo-Json -InputObject @($script:accounts) -Depth 20 -Compress; return }
@@ -74,6 +74,12 @@ function az {
         }
         'deployment group' { $script:deployments++; return '' }
         'rest --method' {
+            if ((Get-Argument $a '--url') -eq 'https://graph.microsoft.com/v1.0/me') {
+                Assert ((Get-Argument $a '--method') -eq 'get' -and
+                    (Get-Argument $a '--resource') -eq 'https://graph.microsoft.com/') 'User lookup must request a Graph token in the selected subscription context.'
+                if ($script:graphFails) { $global:LASTEXITCODE = 1; return '' }
+                @{ id = '33333333-3333-3333-3333-333333333333' }; break
+            }
             @{ value = @(
                 @{ name = 'bundles'; properties = @{ publicAccess = $(if ($script:publicContainer) { 'Blob' } else { 'None' }) } },
                 @{ name = 'receipts'; properties = @{ publicAccess = 'None' } }
@@ -130,6 +136,19 @@ try {
         $script:wrongTenant = $true
         try { Assert-Throws { Assert-BundleTransferLogin $plan } 'subscription/tenant' }
         finally { $script:wrongTenant = $false }
+    }
+    Test 'user discovery uses scoped Graph REST and errors stop before provisioning' {
+        $before = $script:calls.Count
+        Assert-Throws { Initialize-BundleTransferStorage $plan 'unused.bicep' $settingsPath } 'not approved'
+        $lookup = @($script:calls | Select-Object -Skip $before | Where-Object { $_ -match 'graph.microsoft.com/v1.0/me' })
+        Assert ($lookup.Count -eq 1 -and $lookup[0] -like 'rest --method get*') 'Initializer used an unsupported signed-in-user command.'
+        $deploymentsBefore = $script:deployments
+        $script:graphFails = $true
+        try {
+            Assert-Throws { Initialize-BundleTransferStorage $plan 'unused.bicep' $settingsPath } 'Azure CLI failed'
+            Assert ($script:deployments -eq $deploymentsBefore -and -not (Test-Path -LiteralPath $settingsPath)) 'Failed user discovery provisioned resources or saved settings.'
+        }
+        finally { $script:graphFails = $false }
     }
     Test 'typed approval required before provisioning' {
         Assert-Throws { Initialize-BundleTransferStorage $plan 'offline.bicep' $settingsPath } 'not approved'

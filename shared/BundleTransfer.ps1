@@ -438,7 +438,8 @@ function Assert-BundleTransferContainers {
 function Initialize-BundleTransferStorage {
     param($Plan, [string]$TemplatePath, [string]$SettingsPath, [string]$OperatorPrincipalId, [string]$HostPrincipalId)
     if (-not $OperatorPrincipalId) {
-        $user = Invoke-DeploymentAz $Plan.subscriptionId @('ad', 'signed-in-user', 'show', '-o', 'json') | ConvertFrom-Json
+        $user = Invoke-DeploymentAz $Plan.subscriptionId @('rest', '--method', 'get',
+            '--url', 'https://graph.microsoft.com/v1.0/me', '--resource', 'https://graph.microsoft.com/', '-o', 'json') | ConvertFrom-Json
         $OperatorPrincipalId = $user.id
     }
     if (-not $HostPrincipalId) { $HostPrincipalId = $OperatorPrincipalId }
