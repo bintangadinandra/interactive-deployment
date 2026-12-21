@@ -4,6 +4,8 @@ param(
     [ValidateRange(1, 11)][int]$Checkpoint = 1,
     [switch]$RefreshHostStep,
     [switch]$SkipArcProbe,
+    [switch]$SelectGuests,
+    [switch]$UseBlobTransfer,
     [ValidateSet('malaysiawest', 'southeastasia')][string]$SqlArcRegion,
     [ValidateSet('WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST')]
     [string]$GuestName
@@ -11,6 +13,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($SkipArcProbe -and $Checkpoint -ne 7) { throw '-SkipArcProbe is supported only for checkpoint 7.' }
+if ($SelectGuests -and $Checkpoint -ne 6) { throw '-SelectGuests is supported only for checkpoint 6.' }
+if ($UseBlobTransfer -and $Checkpoint -notin 6, 7, 8, 10) { throw '-UseBlobTransfer applies only to host checkpoints 6, 7, 8 and 10.' }
 if ($Checkpoint -eq 11 -and ($RefreshHostStep -or $SqlArcRegion)) { throw 'Checkpoint 11 does not refresh host steps or change SQL Arc regions.' }
 . "$PSScriptRoot\shared\Common.ps1"
 
@@ -57,6 +61,8 @@ if ($Checkpoint -eq 11) {
 elseif ($Checkpoint -ge 6) {
     $phaseTwoArguments = @{ Configuration = $configuration; Checkpoint = $Checkpoint; RefreshHostStep = $RefreshHostStep; SkipArcProbe = $SkipArcProbe }
     if ($SqlArcRegion) { $phaseTwoArguments.SqlArcRegion = $SqlArcRegion }
+    if ($SelectGuests) { $phaseTwoArguments.SelectGuests = $true }
+    if ($UseBlobTransfer) { $phaseTwoArguments.UseBlobTransfer = $true }
     & "$PSScriptRoot\checkpoints\06-10-PhaseTwo.ps1" @phaseTwoArguments
 }
 elseif ($Checkpoint -eq 4) {

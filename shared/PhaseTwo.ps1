@@ -2,11 +2,67 @@ $ErrorActionPreference = 'Stop'
 
 function Get-PhaseTwoMachines {
     param($Plan)
-    return @($Plan.hostName, 'WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'RHEL94-GUEST', 'SQL2019-GUEST')
+    $known = @('WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'RHEL94-GUEST', 'SQL2019-GUEST')
+    if (-not $Plan.hostName) { throw 'Phase-two plan is missing its host identity.' }
+    if ($Plan.selectionRevision -or $null -ne $Plan.guests) {
+        $guests = @($Plan.guests)
+        if ($Plan.selectionRevision -cnotmatch '^[a-f0-9]{32}$' -or $guests.Count -lt 1 -or
+            @($guests | Select-Object -Unique).Count -ne $guests.Count -or
+            @($guests | Where-Object { $_ -cnotin $known }).Count) {
+            throw 'Invalid phase-two participant selection. Select one or more distinct known guests at checkpoint 6.'
+        }
+        return @($Plan.hostName) + $guests
+    }
+    return @($Plan.hostName) + $known
+}
+
+function Get-PhaseTwoWorkloads {
+    param($Plan)
+    $machines = @(Get-PhaseTwoMachines $Plan)
+    if ('SQL2019-GUEST' -in $machines) { 'SQL' }
+    if ('RHEL94-GUEST' -in $machines) { 'RHEL' }
+}
+
+function Assert-PhaseTwoSelection {
+    param($Evidence, $Plan)
+    if ($Plan.selectionRevision -and $Evidence.selectionRevision -cne $Plan.selectionRevision) {
+        throw 'Evidence belongs to another participant selection. Repeat the checkpoint for the current selection.'
+    }
+}
+
+function Assert-PhaseTwoCpuParticipants {
+    param($Plan)
+    $machines = @(Get-PhaseTwoMachines $Plan)
+    foreach ($guest in 'WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST', 'RHEL94-GUEST') {
+        if ($guest -notin $machines) { throw 'The original CPU scene requires all five selected guests, SQL/RHEL workloads and an E8 host. Monitoring smaller demos remains available at checkpoint 9.' }
+    }
+}
+
+function Select-PhaseTwoGuests {
+    param($Inventory)
+    $known = @('WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'RHEL94-GUEST', 'SQL2019-GUEST')
+    foreach ($name in $known) {
+        $entry = @($Inventory.guests | Where-Object name -ceq $name)
+        if ($entry.Count -ne 1 -or $entry[0].exists -isnot [bool]) { throw "Guest discovery is incomplete or ambiguous for $name." }
+        Write-Host ("{0}: exists={1}; state={2}; heartbeat={3}" -f $name, $entry[0].exists, $entry[0].state, $entry[0].heartbeat)
+    }
+    Write-Host 'Select running guests by name, separated by commas. Heartbeat indicates VM integration readiness, not a verified OS installation; checkpoint 6 verifies the OS using guest credentials.'
+    $answer = Read-Host 'Guests to include (host is always included)'
+    $selected = @($answer -split ',' | ForEach-Object { $_.Trim().ToUpperInvariant() })
+    if ($selected.Count -lt 1 -or @($selected | Select-Object -Unique).Count -ne $selected.Count -or
+        @($selected | Where-Object { $_ -notin $known }).Count) { throw 'Select distinct names from the discovered guest list.' }
+    foreach ($name in $selected) {
+        $entry = @($Inventory.guests | Where-Object name -eq $name)[0]
+        if (-not $entry.exists -or $entry.state -ne 'Running') { throw "Selected guest $name does not exist or is not running. Build/start it before selecting it." }
+    }
+    Write-Host "Participants: $($Inventory.hostName), $($selected -join ', '). Unselected guests will not be onboarded or required."
+    if ((Read-Host 'Type SELECT to confirm these participants') -cne 'SELECT') { throw 'Participant selection not approved.' }
+    return $selected
 }
 
 function Assert-PhaseTwoReceipt {
     param($Receipt, $Plan, [int]$Checkpoint)
+    Assert-PhaseTwoSelection $Receipt $Plan
     if ($Receipt.status -ne 'Completed' -or $Receipt.checkpoint -ne $Checkpoint -or
         $Receipt.bundleId -ne $Plan.bundleId -or $Receipt.requestId -ne $Plan.requests."$Checkpoint" -or
         $Receipt.hostName -ne $Plan.hostName) {
@@ -16,7 +72,7 @@ function Assert-PhaseTwoReceipt {
     if ($age.TotalMinutes -lt -5 -or $age.TotalHours -gt 24) { throw 'Host receipt is stale or future-dated. Repeat the host step.' }
     $expected = @(Get-PhaseTwoMachines $Plan | Sort-Object)
     if (@(Compare-Object $expected @($Receipt.machines | Sort-Object)).Count) {
-        throw 'Host receipt must cover the host and all five guests.'
+        throw 'Host receipt must cover exactly the host and all selected guests.'
     }
 }
 
@@ -108,12 +164,14 @@ function Assert-PhaseTwoTelemetryRows {
         }
     }
     foreach ($item in @(@('HvSqlMemory_CL', 'SQL2019-GUEST'), @('HvLinuxDisk_CL', 'RHEL94-GUEST'))) {
+        if ($item[1] -notin @(Get-PhaseTwoMachines $Plan)) { continue }
         $id = "$groupId/providers/microsoft.hybridcompute/machines/$($item[1].ToLowerInvariant())"
         if (-not @($Rows | Where-Object { $_.Kind -eq $item[0] -and $_.ResourceId -eq $id }).Count) {
             throw "Fresh $($item[0]) rows missing for $($item[1])."
         }
     }
     foreach ($item in @(@('HyperV', $Plan.hostName), @('SQL', 'SQL2019-GUEST'))) {
+        if ($item[1] -notin @(Get-PhaseTwoMachines $Plan)) { continue }
         $id = "$groupId/providers/microsoft.hybridcompute/machines/$($item[1].ToLowerInvariant())"
         if (-not @($Rows | Where-Object { $_.Kind -eq $item[0] -and $_.ResourceId -eq $id }).Count) {
             throw "Fresh $($item[0]) performance counters missing for $($item[1])."

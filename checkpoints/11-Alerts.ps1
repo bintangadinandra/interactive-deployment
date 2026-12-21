@@ -28,6 +28,8 @@ try {
     if ($plan.hostName -ne "vm-$($Configuration.resourcePrefix)" -or -not $plan.bundleId) { throw 'Unexpected alert bundle host identity.' }
     $previous = Get-Content -LiteralPath (Join-Path $base 'phase-two\9-state.json') -Raw | ConvertFrom-Json
     if ($previous.status -ne 'Completed' -or $previous.bundleId -ne $plan.bundleId) { throw 'Complete local checkpoint 9 for this bundle first.' }
+    Assert-PhaseTwoSelection $previous $plan
+    $participants = @(Get-PhaseTwoMachines $plan)
     $account = Invoke-DeploymentAz $sub @('account', 'show', '-o', 'json') | ConvertFrom-Json
     if ($account.id -ne $sub -or $account.tenantId -ne $plan.tenantId -or $account.state -ne 'Enabled') { throw 'Wrong Azure subscription or tenant.' }
     $provider = Invoke-DeploymentAz $sub @('provider', 'show', '--namespace', 'Microsoft.Insights', '--query', 'registrationState', '-o', 'tsv')
@@ -38,12 +40,18 @@ try {
         throw 'Unexpected alert workspace identity or region.'
     }
     $inventory = Invoke-DeploymentAz $sub @('resource', 'list', '-g', $plan.resourceGroup, '-o', 'json') | ConvertFrom-Json
+    $oldSettings = $null
+    $selectionChanged = $false
+    $needsCalibration = -not (Test-Path -LiteralPath $settingsPath)
     if (Test-Path -LiteralPath $settingsPath) {
         $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
         if ($settings.bundleId -ne $plan.bundleId -or $settings.workspaceId -ne $workspace.id) { throw 'Saved alert settings belong to another bundle or workspace.' }
+        $selectionChanged = $settings.selectionRevision -cne $plan.selectionRevision
+        if ($selectionChanged) { $oldSettings = $settings; $needsCalibration = $true }
+        elseif ($settings.previousSettings) { $oldSettings = $settings.previousSettings; $selectionChanged = $true }
     }
-    else {
-        $recipient = (Read-Host 'Single approved email recipient (saved only in git-ignored local alert settings)').Trim()
+    if ($needsCalibration) {
+        $recipient = if ($oldSettings) { $oldSettings.recipient } else { (Read-Host 'Single approved email recipient (saved only in git-ignored local alert settings)').Trim() }
         $address = New-Object System.Net.Mail.MailAddress($recipient)
         if ($address.Address -cne $recipient) { throw 'Enter one email address without a display name.' }
         Write-Host 'Stop the CPU scene and leave the lab quiet for at least 15 minutes. Do not start another load run during calibration.'
@@ -51,7 +59,7 @@ try {
         $baseline = Get-DeploymentWaitBaseline $plan $workspace.customerId $output
         $settings = [pscustomobject]@{
             bundleId = $plan.bundleId; workspaceId = $workspace.id; recipient = $recipient
-            waitBaseline = $baseline
+            waitBaseline = $baseline; machines = $participants; selectionRevision = $plan.selectionRevision
         }
     }
     $address = New-Object System.Net.Mail.MailAddress($settings.recipient)
@@ -59,6 +67,19 @@ try {
         [double]::IsNaN([double]$settings.waitBaseline.p95Ns) -or [double]::IsInfinity([double]$settings.waitBaseline.p95Ns) -or
         $settings.waitBaseline.thresholdNs -ne [math]::Ceiling(3 * [double]$settings.waitBaseline.p95Ns)) { throw 'Invalid saved alert recipient or calibrated threshold.' }
     $definitions = @(Get-DeploymentAlertDefinitions $plan $root $settings.recipient $settings.waitBaseline.thresholdNs)
+    $oldDefinitions = @()
+    if ($oldSettings) {
+        $oldPlan = $plan | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        if ($oldSettings.selectionRevision) {
+            $oldPlan | Add-Member -NotePropertyName selectionRevision -NotePropertyValue $oldSettings.selectionRevision -Force
+            $oldPlan | Add-Member -NotePropertyName guests -NotePropertyValue @($oldSettings.machines | Where-Object { $_ -ne $plan.hostName }) -Force
+        }
+        else {
+            $oldPlan.PSObject.Properties.Remove('selectionRevision')
+            $oldPlan.PSObject.Properties.Remove('guests')
+        }
+        $oldDefinitions = @(Get-DeploymentAlertDefinitions $oldPlan $root $oldSettings.recipient $oldSettings.waitBaseline.thresholdNs)
+    }
     $missing = @()
     foreach ($definition in $definitions) {
         $existing = @($inventory | Where-Object id -eq $definition.Id)
@@ -66,8 +87,21 @@ try {
         if ($existing.Count) {
             Assert-PhaseTwoOwnedResource $existing[0] $plan
             $resource = Invoke-DeploymentAz $sub @('rest', '--method', 'get', '--url', "$($definition.Id)?api-version=$($definition.Api)", '-o', 'json') | ConvertFrom-Json
-            Assert-DeploymentAlertResource $resource $definition $plan
-            Write-Host "Matching existing resource will be preserved: $($definition.Id.Split('/')[-1])"
+            if ($selectionChanged) {
+                $oldDefinition = @($oldDefinitions | Where-Object Id -eq $definition.Id)
+                if ($oldDefinition.Count -ne 1) { throw 'Saved participant selection has no matching prior alert definition.' }
+                try { Assert-DeploymentAlertResource $resource $oldDefinition[0] $plan }
+                catch {
+                    Write-Host 'Prior definition differs; checking whether a previous approved reconciliation already applied the current definition.'
+                    Assert-DeploymentAlertResource $resource $definition $plan
+                }
+                $missing += $definition
+                Write-Host "Owned prior-selection alert will be reconciled after approval: $($definition.Id.Split('/')[-1])"
+            }
+            else {
+                Assert-DeploymentAlertResource $resource $definition $plan
+                Write-Host "Matching existing resource will be preserved: $($definition.Id.Split('/')[-1])"
+            }
         }
         else { $missing += $definition }
     }
@@ -78,8 +112,9 @@ try {
         Write-DeploymentJson $file $definition.Body
         Write-Host "Review proposed payload: $file"
     }
-    Write-Host 'Creates only missing resources: one email Action Group and three enabled rules. Notifications send real email; alert evaluation incurs charges. Existing differing definitions are never overwritten.'
+    Write-Host 'Creates missing resources: one email Action Group and three enabled rules. A changed participant selection also updates definitions verified against the saved prior selection. Other differing definitions are never overwritten. Notifications send real email; alert evaluation incurs charges.'
     if ((Read-Host 'Type ALERTS to approve alert resources, evaluation costs and email notifications') -cne 'ALERTS') { throw 'Alert deployment not approved.' }
+    if ($oldSettings) { $settings | Add-Member -NotePropertyName previousSettings -NotePropertyValue $oldSettings -Force }
     Write-DeploymentJson $settingsPath $settings
     foreach ($definition in $missing) {
         $name = $definition.Id.Split('/')[-1]
@@ -91,8 +126,12 @@ try {
         Assert-DeploymentAlertResource $resource $definition $plan
         Write-Host "Verified $name."
     }
+    $settings.PSObject.Properties.Remove('previousSettings')
+    Write-DeploymentJson $settingsPath $settings
     $state.status = 'Completed'
     $state.bundleId = $plan.bundleId
+    $state.selectionRevision = $plan.selectionRevision
+    $state.machines = $participants
     $state.resourceIds = @($definitions | ForEach-Object { $_.Id })
     $state.waitThresholdNs = $settings.waitBaseline.thresholdNs
     Write-Host 'Three alert rules and the single email Action Group are configured. Email delivery and real Fired/Resolved behavior are NOT verified.'

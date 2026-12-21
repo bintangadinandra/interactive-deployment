@@ -17,7 +17,7 @@ $global:PhaseTwoTest = @{
     probeStates = (New-Object 'System.Collections.Generic.Queue[string]')
     disconnected = $false; extensionShape = 'Missing'
     extensionPublisher = 'Microsoft.Azure.Monitor'; extensionState = 'Succeeded'; associationMode = 'Missing'; queryMode = 'Complete'
-    workbook = $null
+    workbook = $null; selectedGuests = 'WIN2019-GUEST,WIN2022-GUEST,WIN2025-GUEST-01,RHEL94-GUEST,SQL2019-GUEST'
 }
 $configuration = [ordered]@{
     subscriptionId = '11111111-1111-1111-1111-111111111111'; resourceGroup = 'rg-lab'
@@ -39,13 +39,18 @@ function Test([string]$Name, [scriptblock]$Action) {
     try { & $Action; $global:PhaseTwoTest.passed++; Write-Host "PASS $Name" }
     catch { $global:PhaseTwoTest.failed++; Write-Host "FAIL ${Name}: $($_.Exception.Message)" -ForegroundColor Red }
 }
-function Read-Host { param([string]$Prompt); return 'MONITOR' }
+function Read-Host {
+    param([string]$Prompt)
+    if ($Prompt -like 'Guests to include*') { return $global:PhaseTwoTest.selectedGuests }
+    if ($Prompt -like 'Type SELECT*') { return 'SELECT' }
+    return 'MONITOR'
+}
 function Start-Sleep { param([int]$Seconds) }
 function New-TestReceipt([int]$Number) {
     $plan = Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json
     $receipt = @{
         checkpoint = $Number; status = 'Completed'; bundleId = $plan.bundleId; requestId = $plan.requests."$Number"
-        hostName = $plan.hostName; machines = @(Get-PhaseTwoMachines $plan); completedUtc = [datetime]::UtcNow.ToString('o')
+        hostName = $plan.hostName; machines = @(Get-PhaseTwoMachines $plan); completedUtc = [datetime]::UtcNow.ToString('o'); selectionRevision = $plan.selectionRevision
         parts = @{ SQL = [datetime]::UtcNow.ToString('o'); RHEL = [datetime]::UtcNow.ToString('o') }
         seconds = 60; startedUtc = [datetime]::UtcNow.AddSeconds(-60).ToString('o')
     }
@@ -59,6 +64,7 @@ function Get-TestRows($Plan) {
         }
     }
     foreach ($pair in @(@('HyperV', 'vm-demo'), @('SQL', 'SQL2019-GUEST'), @('HvSqlMemory_CL', 'SQL2019-GUEST'), @('HvLinuxDisk_CL', 'RHEL94-GUEST'))) {
+        if ($pair[1] -notin @(Get-PhaseTwoMachines $Plan)) { continue }
         @{ Kind = $pair[0]; ResourceId = "$groupId/providers/Microsoft.HybridCompute/machines/$($pair[1])".ToLowerInvariant() }
     }
 }
@@ -77,6 +83,16 @@ function az {
                 hardwareProfile = @{ vmSize = 'Standard_E8s_v6' }; osProfile = @{ computerName = 'vm-demo' }
             }; break
         }
+        'vm run-command' {
+            Assert (($a -join ' ') -match 'Get-PhaseTwoGuestInventory.ps1') 'Only read-only guest discovery is allowed during preparation.'
+            $inventory = @{
+                ok = $true; hostName = 'vm-demo'
+                guests = @('WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'RHEL94-GUEST', 'SQL2019-GUEST' | ForEach-Object {
+                    @{ name = $_; exists = $true; state = 'Running'; heartbeat = 'OkApplicationsHealthy' }
+                })
+            }
+            @{ value = @(@{ code = 'ComponentStatus/StdOut/succeeded'; message = 'ARCMONITOR_INVENTORY=' + ($inventory | ConvertTo-Json -Depth 6 -Compress) }) }; break
+        }
         'provider show' { return 'Registered' }
         'resource list' { @(); break }
         'tag update' {
@@ -92,7 +108,11 @@ function az {
             if ($method -eq 'post' -and $url -eq 'https://api.loganalytics.io/v1/workspaces/33333333-3333-3333-3333-333333333333/query') {
                 Assert ($a[[Array]::IndexOf($a, '--resource') + 1] -eq 'https://api.loganalytics.io') 'Wrong query token audience.'
                 $body = Get-Content ($a[[Array]::IndexOf($a, '--body') + 1].Substring(1)) -Raw | ConvertFrom-Json
-                Assert ($body.query -match 'ago\(10m\)' -and $body.query -match 'HvLinuxDisk_CL') 'REST query lost telemetry acceptance criteria.'
+                Assert ($body.query -match 'ago\(10m\)') 'REST query lost telemetry freshness criteria.'
+                $queryPlan = Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json
+                $queryMachines = @(Get-PhaseTwoMachines $queryPlan)
+                Assert (($body.query -match 'HvLinuxDisk_CL') -eq ('RHEL94-GUEST' -in $queryMachines)) 'Linux table query does not match the selected workloads.'
+                Assert (($body.query -match 'HvSqlMemory_CL') -eq ('SQL2019-GUEST' -in $queryMachines)) 'SQL table query does not match the selected workloads.'
                 if ($global:PhaseTwoTest.queryFails) { $global:LASTEXITCODE = 1; return '' }
                 if ($global:PhaseTwoTest.queryMode -eq 'PartialError') {
                     @{ error = @{ code = 'PartialError'; message = 'Incomplete results' } }; break
@@ -248,7 +268,7 @@ try {
             Assert ([IO.File]::ReadAllText($destination) -ceq $expected) "Bundle asset content differs: $asset."
         }
         Assert (-not [IO.File]::ReadAllText("$bundle\host\PhaseTwoLinux.sh").Contains("`r")) 'Linux payload contains CRLF.'
-        Assert (@($global:PhaseTwoTest.calls | Where-Object { $_ -match 'vm run-command invoke' }).Count -eq 0) 'Preparation invoked host commands.'
+        Assert (@($global:PhaseTwoTest.calls | Where-Object { $_ -match 'vm run-command invoke' -and $_ -notmatch 'Get-PhaseTwoGuestInventory.ps1' }).Count -eq 0) 'Preparation invoked a mutating host command.'
         Assert ((Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json).sqlArcRegion -eq 'malaysiawest') 'New SQL Arc plans must default to Malaysia West.'
     }
     Test 'Failed receipt cannot complete checkpoint 6' {
@@ -268,7 +288,7 @@ try {
         $r.completedUtc = [datetime]::UtcNow.AddHours(1).ToString('o')
         Assert-Throws { Assert-PhaseTwoReceipt $r $plan 6 } 'future'
         $r.completedUtc = [datetime]::UtcNow.ToString('o'); $r.machines = @('vm-demo')
-        Assert-Throws { Assert-PhaseTwoReceipt $r $plan 6 } 'five guests'
+        Assert-Throws { Assert-PhaseTwoReceipt $r $plan 6 } 'selected guests'
         $r.machines = @(Get-PhaseTwoMachines $plan); $r.requestId = 'wrong'
         Assert-Throws { Assert-PhaseTwoReceipt $r $plan 6 } 'request'
     }
@@ -345,7 +365,7 @@ try {
         & $script -Configuration $configuration -Checkpoint 8
         $r = New-TestReceipt 8; $r.parts.Remove('RHEL')
         Write-DeploymentJson "$bundle\results\8.json" $r
-        Assert-Throws { & $script -Configuration $configuration -Checkpoint 8 } 'both required'
+        Assert-Throws { & $script -Configuration $configuration -Checkpoint 8 } 'RHEL workload verification'
         $null = New-TestReceipt 8
         & $script -Configuration $configuration -Checkpoint 8
     }
@@ -478,6 +498,101 @@ try {
         Assert (-not (Test-Path "$bundle\results\6.json")) 'Old receipt not archived.'
         $newPlan = Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json
         Assert (-not $newPlan.requests.'7') 'Old downstream request remains usable.'
+    }
+    Test 'One Windows guest proceeds through onboarding and monitoring without SQL or RHEL' {
+        $global:PhaseTwoTest.selectedGuests = 'WIN2022-GUEST'
+        & $script -Configuration $configuration -Checkpoint 6 -SelectGuests
+        $selectedPlan = Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json
+        Assert ((@(Get-PhaseTwoMachines $selectedPlan) -join ',') -eq 'vm-demo,WIN2022-GUEST') 'Selected machines differ.'
+        $null = New-TestReceipt 6
+        & $script -Configuration $configuration -Checkpoint 6
+        & $script -Configuration $configuration -Checkpoint 7
+        $null = New-TestReceipt 7
+        $before = $global:PhaseTwoTest.calls.Count
+        & $script -Configuration $configuration -Checkpoint 7
+        $calls = @($global:PhaseTwoTest.calls | Select-Object -Skip $before)
+        Assert (@($calls | Where-Object { $_ -like 'connectedmachine run-command create*' }).Count -eq 2) 'Expected host and one guest probes only.'
+        & $script -Configuration $configuration -Checkpoint 8
+        $workloadState = Get-Content "$phase\8-state.json" -Raw | ConvertFrom-Json
+        Assert ($workloadState.status -eq 'Completed' -and $workloadState.workloads -eq 'NotApplicable') 'Unselected SQL/RHEL blocked monitoring.'
+        $before = $global:PhaseTwoTest.calls.Count
+        & $script -Configuration $configuration -Checkpoint 9
+        $calls = @($global:PhaseTwoTest.calls | Select-Object -Skip $before)
+        Assert (@($calls | Where-Object { $_ -like 'connectedmachine extension list*' }).Count -eq 2) 'Monitoring touched an unselected guest.'
+        Assert (@($calls | Where-Object { $_ -match 'rest --method put.*(/tables/|dcr-linux-guests|dcr-sql-servers)' }).Count -eq 0) 'Unselected workload resources deployed.'
+        Assert ($global:PhaseTwoTest.workbook.items.Count -eq 3) 'Small demo workbook contains unselected workload panels.'
+        Assert-Throws { & $script -Configuration $configuration -Checkpoint 10 } 'original CPU scene requires'
+    }
+    Test 'Adding Windows 2025 invalidates old receipts and telemetry before completing the expanded demo' {
+        $oldPlan = Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json
+        $oldReceipt = New-TestReceipt 6
+        $global:PhaseTwoTest.selectedGuests = 'WIN2022-GUEST,WIN2025-GUEST-01'
+        & $script -Configuration $configuration -Checkpoint 6 -SelectGuests
+        $expanded = Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json
+        Assert ($expanded.bundleId -eq $oldPlan.bundleId -and $expanded.selectionRevision -ne $oldPlan.selectionRevision) 'Expansion did not version the participant selection.'
+        Assert (-not $expanded.arcVerifiedUtc -and -not $expanded.monitoringVerifiedUtc) 'Expansion retained old verification.'
+        Assert-Throws { Assert-PhaseTwoReceipt $oldReceipt $expanded 6 } 'another participant selection'
+        Assert ((Get-Content "$phase\9-state.json" -Raw | ConvertFrom-Json).status -eq 'NeedsReverification') 'Old monitoring state is still accepted.'
+        $null = New-TestReceipt 6
+        & $script -Configuration $configuration -Checkpoint 6
+        & $script -Configuration $configuration -Checkpoint 7
+        $null = New-TestReceipt 7
+        & $script -Configuration $configuration -Checkpoint 7
+        & $script -Configuration $configuration -Checkpoint 8
+        & $script -Configuration $configuration -Checkpoint 9
+        $verified = Get-Content "$phase\9-state.json" -Raw | ConvertFrom-Json
+        Assert ($verified.status -eq 'Completed' -and $verified.machines.Count -eq 3) 'Host plus 2022 and 2025 did not complete monitoring.'
+        $rows = @(Get-TestRows $expanded)
+        Assert-Throws { Assert-PhaseTwoTelemetryRows @($rows | Where-Object ResourceId -notlike '*/WIN2025-GUEST-01') $expanded } 'WIN2025-GUEST-01'
+    }
+    Test 'SQL-only and RHEL-only demos provision and require only their applicable workload streams' {
+        $savedPlan = Get-Content "$bundle\plan.json" -Raw
+        try {
+            foreach ($case in @(@('SQL2019-GUEST', 'SQL', 'HvSqlMemory_CL', 'HvLinuxDisk_CL'), @('RHEL94-GUEST', 'RHEL', 'HvLinuxDisk_CL', 'HvSqlMemory_CL'))) {
+                $single = $savedPlan | ConvertFrom-Json
+                $single.guests = @($case[0])
+                Write-DeploymentJson "$bundle\plan.json" $single
+                Assert ((@(Get-PhaseTwoWorkloads $single) -join ',') -eq $case[1]) 'Unexpected workload selection.'
+                Invoke-PhaseTwoMonitoring $single $deployment $phase
+                $query = (Get-Content "$phase\monitoring-query.json" -Raw | ConvertFrom-Json).query
+                Assert ($query.Contains($case[2]) -and -not $query.Contains($case[3])) 'Monitoring queried an unselected custom table.'
+                $rows = @(Get-TestRows $single)
+                Assert-Throws { Assert-PhaseTwoTelemetryRows @($rows | Where-Object Kind -ne $case[2]) $single } $case[2]
+                Assert ($global:PhaseTwoTest.workbook.items.Count -eq 4) 'Single workload workbook has the wrong panels.'
+            }
+        }
+        finally { [IO.File]::WriteAllText("$bundle\plan.json", $savedPlan) }
+    }
+    Test 'Blob coordinator publishes pending work, imports completed receipts and surfaces transfer failures' {
+        $global:PhaseTwoTransferCalls = New-Object 'System.Collections.Generic.List[string]'
+        $global:PhaseTwoTransferReady = $false
+        $global:PhaseTwoTransferFails = $false
+        $transferStub = @'
+param($Mode, $Checkpoint, $PlanPath, [switch]$AllowMissing)
+$global:PhaseTwoTransferCalls.Add($Mode)
+if ($Mode -eq 'Receive') {
+    if ($global:PhaseTwoTransferFails) { throw 'Offline storage authentication failure' }
+    if ($global:PhaseTwoTransferReady) {
+        $null = New-TestReceipt $Checkpoint
+        return (Join-Path (Split-Path -Parent $PlanPath) "results\$Checkpoint.json")
+    }
+    return [pscustomobject]@{ status = 'NotAvailable' }
+}
+if ($Mode -eq 'Publish') { return [pscustomobject]@{ accountName = 'stdemo'; version = 'version'; manifestHash = ('a' * 64) } }
+throw "Unexpected transfer mode: $Mode"
+'@
+        [IO.File]::WriteAllText("$deployment\Sync-DeploymentBundle.ps1", $transferStub)
+        & $script -Configuration $configuration -Checkpoint 6 -RefreshHostStep -UseBlobTransfer
+        Assert (($global:PhaseTwoTransferCalls -join ',') -eq 'Receive,Publish') 'Pending work did not receive-then-publish.'
+        Assert ((Get-Content "$phase\6-state.json" -Raw | ConvertFrom-Json).status -eq 'AwaitingHost') 'Publication was mistaken for completion.'
+        $global:PhaseTwoTransferReady = $true
+        & $script -Configuration $configuration -Checkpoint 6 -UseBlobTransfer
+        Assert ((Get-Content "$phase\6-state.json" -Raw | ConvertFrom-Json).status -eq 'Completed') 'Imported host receipt was not validated.'
+        $lastGood = Get-Content "$bundle\results\6.json" -Raw
+        $global:PhaseTwoTransferFails = $true
+        Assert-Throws { & $script -Configuration $configuration -Checkpoint 6 -UseBlobTransfer } 'storage authentication failure'
+        Assert ((Get-Content "$bundle\results\6.json" -Raw) -ceq $lastGood) 'Failed transfer replaced last-good receipt.'
+        Assert (@($global:PhaseTwoTransferCalls | Where-Object { $_ -eq 'Publish' }).Count -eq 1) 'Receipt import or failure republished host work.'
     }
 }
 finally {

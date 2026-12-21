@@ -7,6 +7,11 @@ four nested Windows guests, one per run. Checkpoint 05 prepares the RHEL VM
 and guides manual OS installation; it does not verify Linux completion.
 Checkpoints 06-10 add a hybrid operator-PC/host workflow for Arc prerequisites,
 onboarding, SQL/RHEL workloads, monitoring and an optional bounded CPU scene.
+Phase two supports the host plus explicitly selected guests, such as Windows
+2022 and 2025 only; SQL and RHEL are optional. See
+[small demos and incremental onboarding](PHASE-TWO.md#small-demos-and-adding-guests-later).
+Optional [authenticated Blob transfers](PHASE-TWO.md#optional-authenticated-blob-transfers)
+avoid repeated manual bundle/receipt copying after explicit storage/RBAC approval.
 They do not enable notifications or schedule updates.
 Optional checkpoint 11 adds three KQL alert rules and a single email Action
 Group after separate approval. It runs only on the operator PC; see
@@ -563,9 +568,15 @@ monitoring payloads to the selected deployment scope.
 .\interactive-deployment\tests\Test-WindowsGuest.ps1
 .\interactive-deployment\tests\Test-WindowsGuestHost.ps1
 .\interactive-deployment\tests\Test-RhelGuest.ps1
+.\interactive-deployment\tests\Test-Participants.ps1
+.\interactive-deployment\tests\Test-PhaseTwo.ps1
+.\interactive-deployment\tests\Test-PhaseTwoHost.ps1
+.\interactive-deployment\tests\Test-Alerts.ps1
+.\interactive-deployment\tests\Test-BundleTransfer.ps1
 bicep build .\interactive-deployment\infra\foundation.bicep --stdout
 bicep build .\interactive-deployment\infra\host.bicep --stdout
 bicep build .\interactive-deployment\infra\windows-guest.bicep --stdout
+bicep build .\interactive-deployment\infra\bundle-storage.bicep --stdout
 ```
 
 The PowerShell tests mock Azure CLI, Bicep and prompts; they do not sign in or

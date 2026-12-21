@@ -38,7 +38,8 @@ function Invoke-PhaseTwoMonitoring {
     $workspace = Invoke-DeploymentAz $sub @('monitor', 'log-analytics', 'workspace', 'show', '-g', $Plan.resourceGroup, '-n', "law-$($Plan.resourcePrefix)", '-o', 'json') | ConvertFrom-Json
     Assert-PhaseTwoOwnedResource $workspace $Plan
     if ($workspace.id -ne $workspaceId -or $workspace.location -ne $Plan.region) { throw 'Unexpected monitoring workspace identity or region.' }
-    Write-Host 'Monitoring preflight: checking six Arc machine registrations...'
+    $machines = @(Get-PhaseTwoMachines $Plan)
+    Write-Host "Monitoring preflight: checking $($machines.Count) selected Arc machine registrations..."
     $cloud = Invoke-DeploymentAz $sub @('connectedmachine', 'list', '-g', $Plan.resourceGroup, '-o', 'json') | ConvertFrom-Json
     foreach ($machine in (Get-PhaseTwoMachines $Plan)) {
         $entry = @($cloud | Where-Object name -eq $machine)
@@ -53,6 +54,10 @@ function Invoke-PhaseTwoMonitoring {
         'dcr-windows-guests' = @('WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST')
         'dcr-linux-guests' = @('RHEL94-GUEST')
         'dcr-sql-servers' = @('SQL2019-GUEST')
+    }
+    foreach ($name in @($mapping.Keys)) {
+        $mapping[$name] = @($mapping[$name] | Where-Object { $_ -in $machines })
+        if ($mapping[$name].Count -eq 0) { $mapping.Remove($name) }
     }
     $payloads = @()
     foreach ($name in $mapping.Keys) {
@@ -73,7 +78,7 @@ function Invoke-PhaseTwoMonitoring {
     if (-not [guid]::TryParse($workbookGuid, [ref]$parsedGuid)) { throw 'Invalid saved workbook ID.' }
     $workbookId = "$groupId/providers/Microsoft.Insights/workbooks/$workbookGuid"
     foreach ($collision in @($existing | Where-Object id -eq $workbookId)) { Assert-PhaseTwoOwnedResource $collision $Plan }
-    Write-Host 'Creates/updates four prefixed DCRs, two custom-table schemas, AMA/associations and a focused workbook. Existing owned definitions will be overwritten. Log Analytics ingestion incurs charges; no alerts, email, SQL PAYG or patch schedules.'
+    Write-Host "Creates/updates $($mapping.Count) applicable DCRs, selected workload schemas, AMA/associations and a focused workbook for: $($machines -join ', '). Existing owned definitions will be overwritten. Log Analytics ingestion incurs charges; no alerts, email, SQL PAYG or patch schedules."
     if ((Read-Host 'Type MONITOR to approve monitoring configuration and ingestion costs') -cne 'MONITOR') { throw 'Monitoring not approved.' }
     foreach ($machine in (Get-PhaseTwoMachines $Plan)) {
         $region = if ($machine -eq 'SQL2019-GUEST') { $Plan.sqlArcRegion } else { $Plan.region }
@@ -115,6 +120,8 @@ function Invoke-PhaseTwoMonitoring {
         $body = Get-Content $schema.FullName -Raw | ConvertFrom-Json
         $name = $body.properties.schema.name
         if ($name -notin 'HvSqlMemory_CL', 'HvLinuxDisk_CL') { throw "Unexpected table schema: $name." }
+        if ($name -eq 'HvSqlMemory_CL' -and 'SQL2019-GUEST' -notin $machines) { continue }
+        if ($name -eq 'HvLinuxDisk_CL' -and 'RHEL94-GUEST' -notin $machines) { continue }
         Write-Host "[$name] Applying custom table schema..."
         Put-MonitoringResource "$workspaceId/tables/$name" '2022-10-01' $body
         Wait-PhaseTwoProvisioning $sub "$workspaceId/tables/$name" '2022-10-01'
@@ -148,15 +155,19 @@ function Invoke-PhaseTwoMonitoring {
         }
     }
     $scope = $groupId.ToLowerInvariant()
-    $scopeFilter = "| where tolower(_ResourceId) startswith '$scope/providers/microsoft.hybridcompute/machines/'"
+    $resourceIds = ($machines | ForEach-Object { "'$scope/providers/microsoft.hybridcompute/machines/$($_.ToLowerInvariant())'" }) -join ','
+    $scopeFilter = "| where tolower(_ResourceId) in ($resourceIds)"
+    $guests = ($machines | Where-Object { $_ -ne $Plan.hostName } | ForEach-Object { "'$($_.ToUpperInvariant())'" }) -join ','
     $items = @()
     foreach ($panel in @(
         @('Guest CPU utilization (%)', "Perf | where TimeGenerated > ago(30m) $scopeFilter | where ObjectName in ('Processor', 'Processor Information') and CounterName == '% Processor Time' and InstanceName in~ ('_Total', 'total') | summarize CpuPercent=avg(CounterValue) by bin(TimeGenerated,1m),Computer"),
         @('Host hypervisor CPU utilization (%)', "Perf | where TimeGenerated > ago(30m) $scopeFilter | where ObjectName == 'Hyper-V Hypervisor Logical Processor' and CounterName == '% Total Run Time' and InstanceName == '_Total' | summarize CpuPercent=avg(CounterValue) by bin(TimeGenerated,1m),Computer"),
-        @('Hyper-V scheduling wait by guest (nanoseconds)', "Perf | where TimeGenerated > ago(30m) $scopeFilter | where ObjectName == 'Hyper-V Hypervisor Virtual Processor' and CounterName == 'CPU Wait Time Per Dispatch' and InstanceName contains ':' | extend Guest=tostring(split(InstanceName, ':')[0]) | summarize MeanWaitNs=avg(CounterValue) by bin(TimeGenerated,1m),Guest"),
+        @('Hyper-V scheduling wait by guest (nanoseconds)', "Perf | where TimeGenerated > ago(30m) $scopeFilter | where ObjectName == 'Hyper-V Hypervisor Virtual Processor' and CounterName == 'CPU Wait Time Per Dispatch' and InstanceName contains ':' | extend Guest=toupper(tostring(split(InstanceName, ':')[0])) | where Guest in ($guests) | summarize MeanWaitNs=avg(CounterValue) by bin(TimeGenerated,1m),Guest"),
         @('SQL memory', "HvSqlMemory_CL | where TimeGenerated > ago(30m) $scopeFilter | project TimeGenerated,Computer,TotalMemoryMB,MaxMemoryMB,OsAvailableMB"),
         @('Linux disk latency', "HvLinuxDisk_CL | where TimeGenerated > ago(30m) $scopeFilter | project TimeGenerated,Computer,Device,ReadAwaitMs,WriteAwaitMs")
     )) {
+        if ($panel[0] -eq 'SQL memory' -and 'SQL2019-GUEST' -notin $machines) { continue }
+        if ($panel[0] -eq 'Linux disk latency' -and 'RHEL94-GUEST' -notin $machines) { continue }
         $items += @{ type = 3; content = @{ version = 'KqlItem/1.0'; title = $panel[0]; query = $panel[1]; queryType = 0; resourceType = 'microsoft.operationalinsights/workspaces'; crossComponentResources = @($workspaceId); visualization = 'timechart'; chartSettings = @{ showLegend = $true; showMetrics = $false }; size = 0 } }
     }
     $serialized = @{ version = 'Notebook/1.0'; items = $items; isLocked = $false } | ConvertTo-Json -Depth 30 -Compress
@@ -169,15 +180,18 @@ function Invoke-PhaseTwoMonitoring {
 union
 (Heartbeat | where TimeGenerated > ago(10m) $scopeFilter | project Kind='Heartbeat',ResourceId=tolower(_ResourceId)),
 (Perf | where TimeGenerated > ago(10m) $scopeFilter | project Kind='Perf',ResourceId=tolower(_ResourceId)),
-(Perf | where TimeGenerated > ago(10m) $scopeFilter | where CounterName == 'CPU Wait Time Per Dispatch' | project Kind='HyperV',ResourceId=tolower(_ResourceId)),
-(Perf | where TimeGenerated > ago(10m) $scopeFilter | where ObjectName startswith 'SQLServer:' | project Kind='SQL',ResourceId=tolower(_ResourceId)),
-(HvSqlMemory_CL | where TimeGenerated > ago(10m) $scopeFilter | project Kind='HvSqlMemory_CL',ResourceId=tolower(_ResourceId)),
-(HvLinuxDisk_CL | where TimeGenerated > ago(10m) $scopeFilter | project Kind='HvLinuxDisk_CL',ResourceId=tolower(_ResourceId))
-| summarize by Kind,ResourceId
+(Perf | where TimeGenerated > ago(10m) $scopeFilter | where CounterName == 'CPU Wait Time Per Dispatch' | project Kind='HyperV',ResourceId=tolower(_ResourceId))
 "@
+    if ('SQL2019-GUEST' -in $machines) {
+        $query += ",`n(Perf | where TimeGenerated > ago(10m) $scopeFilter | where ObjectName startswith 'SQLServer:' | project Kind='SQL',ResourceId=tolower(_ResourceId)),`n(HvSqlMemory_CL | where TimeGenerated > ago(10m) $scopeFilter | project Kind='HvSqlMemory_CL',ResourceId=tolower(_ResourceId))"
+    }
+    if ('RHEL94-GUEST' -in $machines) {
+        $query += ",`n(HvLinuxDisk_CL | where TimeGenerated > ago(10m) $scopeFilter | project Kind='HvLinuxDisk_CL',ResourceId=tolower(_ResourceId))"
+    }
+    $query += "`n| summarize by Kind,ResourceId"
     $deadline = [datetime]::UtcNow.AddSeconds($WaitSeconds)
     do {
-        Write-Host 'Querying Log Analytics for fresh six-machine telemetry and custom streams...'
+        Write-Host 'Querying Log Analytics for fresh selected-participant telemetry and applicable workload streams...'
         $table = Invoke-PhaseTwoLogsQuery $sub $workspace.customerId $query $OutputDirectory
         $columns = @($table.columns | ForEach-Object { $_.name })
         if ($columns.Count -ne 2 -or 'Kind' -notin $columns -or 'ResourceId' -notin $columns -or $null -eq $table.rows) {
@@ -200,6 +214,6 @@ union
         if ([datetime]::UtcNow -ge $deadline) { throw "Monitoring is configured, but telemetry acceptance timed out: $missing Rerun checkpoint 9 after diagnosis; no Completed state was recorded." }
         Start-Sleep -Seconds 30
     } while ($true)
-    Write-DeploymentJson (Join-Path $OutputDirectory 'telemetry.json') @{ verifiedUtc = [datetime]::UtcNow.ToString('o'); rows = @($rows); workbookId = $workbookId }
-    Write-Host "Fresh six-machine telemetry and custom streams verified. Workbook: $workbookId"
+    Write-DeploymentJson (Join-Path $OutputDirectory 'telemetry.json') @{ verifiedUtc = [datetime]::UtcNow.ToString('o'); rows = @($rows); workbookId = $workbookId; machines = $machines; selectionRevision = $Plan.selectionRevision }
+    Write-Host "Fresh telemetry verified for $($machines.Count) selected participants. Workbook: $workbookId"
 }

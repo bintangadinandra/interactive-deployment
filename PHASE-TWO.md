@@ -1,18 +1,67 @@
 # Checkpoints 06-11: Arc, observability and optional alerts
 
 These are **prepared scripts with offline tests**, not a claim that your estate
-has already been onboarded or monitored. Finish installing RHEL in checkpoint 05
-before running checkpoint 06. No phase-two script is run automatically.
+has already been onboarded or monitored. Only selected guests must be installed
+and reachable; checkpoint 05 is optional unless you select RHEL.
+No phase-two script is run automatically.
+
+## Small demos and adding guests later
+
+The host is always a participant. New phase-two plans discover the five known
+guest names on the host at checkpoint 06 and ask you to explicitly select one or
+more running guests. For example, choose `WIN2022-GUEST,WIN2025-GUEST-01` for
+**host + Windows Server 2022 + Windows Server 2025**, without Windows 2019, SQL
+or RHEL. Hyper-V heartbeat is displayed as an indication, not proof of OS
+installation. The interactive host verification still checks every selected OS.
+An absent, stopped, misconfigured or unreachable selected guest is an error,
+never a silent skip.
+
+From the checkout in Cloud Shell PowerShell or on your PC:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 6
+```
+
+Continue through checkpoints 06 and 07 using their host steps and receipts.
+Checkpoint 08 records workload installation as `NotApplicable` when neither SQL
+nor RHEL is selected, so it needs no host execution in a Windows-only demo.
+Run checkpoint 09 for AMA, DCR associations, participant-scoped workbook panels
+and verified telemetry. Applicable alerts remain available through checkpoint
+11; quiet-baseline calibration covers only selected guests.
+
+To add another Windows guest later:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 4 -GuestName WIN2025-GUEST-01
+.\Start-Deployment.ps1 -Checkpoint 6 -SelectGuests
+```
+
+Confirm the expanded list, then repeat checkpoints 06-09. Matching agents and
+guests are verified, not rebuilt or reinstalled. A new participant revision
+invalidates old receipts and later checkpoint acceptance, including monitoring;
+completion always describes the current selection, not the entire estate.
+Rerun checkpoint 11 after monitoring to recalibrate and reconcile owned rules.
+Rules must match the saved previous definitions before a selection change can
+update them. Interrupted reconciliations can be retried.
+
+Existing plans without a participant list retain full-estate behavior until
+you explicitly use `-SelectGuests`. Deselection never disconnects an agent,
+removes a DCR association, stops a VM or deletes an Azure resource. Such resources
+may continue collecting data/incurring costs; workbook/acceptance queries cover
+only the selected machines. Existing alert rules remain active until you
+explicitly reconcile them at checkpoint 11.
 
 ## Execution model
 
-Continue using [Start-Deployment.ps1](Start-Deployment.ps1) on your own PC.
+Continue using [Start-Deployment.ps1](Start-Deployment.ps1) on your own PC or
+in Azure Cloud Shell PowerShell.
 The [phase-two coordinator](checkpoints/06-10-PhaseTwo.ps1) handles Azure scope,
 bundle preparation, receipt validation and local state. Related Azure operations
 are in [PhaseTwo.ps1](shared/PhaseTwo.ps1) and [Monitoring.ps1](shared/Monitoring.ps1).
 
-Guest-facing tasks run **interactively on the Hyper-V host**, not through Azure
-command payloads. Windows passwords stay in memory and go through PowerShell
+Guest-facing tasks run **interactively on the Hyper-V host**. The initial
+read-only Hyper-V inventory uses Azure VM Run Command; it does not authenticate
+to guests or install anything. Windows passwords stay in memory and go through PowerShell
 Direct. SSH handles RHEL authentication and sudo. Arc uses interactive
 device-code sign-in, not service-principal secrets. Never enable transcripts,
 screen recording or debug logs during authentication.
@@ -28,9 +77,8 @@ For checkpoints 06, 07, 08 and 10:
 2. The script prints a **bundle folder**, under the ignored
    `.local\<subscription>\<resource-group>\<prefix>\phase-two\bundle`.
    Copy that entire folder to the Azure host, for example `F:\Build\phase-two`.
-   Use an organization-approved transfer mechanism; the scripts do not create
-   public storage or upload the bundle. Basic Bastion does not provide native
-   file transfer; an approved HTTPS download/staging service is one option.
+   Use an organization-approved transfer mechanism, or enable the authenticated
+   Blob workflow below. Basic Bastion does not provide native file transfer.
    The bundle contains code, non-secret scope settings and result receipts,
    not credentials, the private environment file or installation media.
 3. Connect through Bastion. Open **elevated Windows PowerShell** on the host:
@@ -49,22 +97,122 @@ For checkpoints 06, 07, 08 and 10:
 Checkpoint 09 is entirely local. Use the same `-Checkpoint` selector for 7-10.
 When changing machines, always verify which console you are using.
 
+## Optional authenticated Blob transfers
+
+[Sync-DeploymentBundle.ps1](Sync-DeploymentBundle.ps1) replaces repetitive file
+copying with versioned HTTPS uploads/downloads. Manual transfer remains the
+default; `-UseBlobTransfer` is opt-in for local checkpoints 06, 07, 08 and 10.
+It does not execute host work remotely or bypass approvals and device-code
+sign-ins.
+
+### One-time setup
+
+1. Prepare checkpoint 06 normally and confirm participants. This creates the
+   non-secret phase-two plan; an existing plan can also be used.
+2. From the checkout on the PC/Cloud Shell, initialize storage:
+
+   ```powershell
+   .\Sync-DeploymentBundle.ps1 -Mode Initialize -Checkpoint 6
+   ```
+
+   Review the deterministic account name, Standard LRS storage/transaction/egress
+   costs and container-scoped RBAC assignments. Type the printed `CREATE <name>`
+   approval only if authorized. The account disables anonymous Blob access and
+   shared-key authentication, requires HTTPS/TLS 1.2, and has `bundles` and
+   `receipts` containers. This is authenticated public-endpoint storage, **not**
+   a private endpoint. Account-name/ownership/configuration collisions fail.
+   `Microsoft.Storage` must be available; policy and RBAC failures stop setup.
+   Creating role assignments requires the appropriate Azure RBAC permissions.
+
+   By default the same interactive Entra user is used on both machines.
+   Optional `-OperatorPrincipalId` and `-HostPrincipalId` accept Entra **user
+   object IDs** for separate accounts. The operator gets bundle contributor and
+   receipt reader; the host user gets bundle reader and receipt contributor.
+   A shared identity has the combined permissions. RBAC can take several minutes
+   to propagate; retry after propagation, not with account keys or SAS tokens.
+
+3. Bootstrap an up-to-date checkout and Azure CLI **once on the host** through
+   an approved method. The checkout supplies the transfer script and its shared
+   helpers; downloads never execute code automatically. In an elevated host
+   PowerShell console, sign in to the intended tenant:
+
+   ```powershell
+   az login --use-device-code --tenant <tenant-id>
+   ```
+
+   Cloud Shell uses your existing Azure sign-in. Both sides explicitly check
+   the plan's subscription and tenant. Transfers deliberately use interactive
+   identity, **not** the VM managed identity: checkpoint 06 blocks VM metadata
+   access for Arc. No metadata/firewall exception is added.
+
+### Each host checkpoint
+
+On the PC/Cloud Shell:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 6 -UseBlobTransfer
+```
+
+The coordinator first checks for a receipt from the pinned publication. If
+absent, it publishes the bundle and prints its exact manifest pin and host
+download command. Copy that command through your trusted operator channel;
+it contains only non-secret plan/version information. No refreshed plan file
+needs to be copied separately. Run the command using the host's bootstrap
+checkout, then run `host\Invoke-PhaseTwoHost.ps1` in the returned download folder.
+
+Each download uses a fresh folder and does not overwrite existing results.
+For checkpoint 07, supply `-PreviousBundlePath` pointing at the prior host
+download with its completed checkpoint 06 receipt. Use the same option when
+downloading a refreshed checkpoint 08 bundle to retain matching partial SQL/RHEL
+progress. When a participant selection changes, start checkpoint 06 in a fresh
+download without carrying old-selection receipts.
+
+After host work, use the bootstrap transfer script:
+
+```powershell
+.\Sync-DeploymentBundle.ps1 -Mode Upload -Checkpoint 6 `
+    -PlanPath 'F:\Build\<download-folder>\plan.json' `
+    -StorageAccount <published-account>
+```
+
+Rerun the same local `Start-Deployment.ps1 -Checkpoint 6 -UseBlobTransfer`.
+It downloads and validates the receipt before promoting it locally. Repeat for
+checkpoint 07 and any applicable host workload/CPU checkpoint. Windows-only
+checkpoint 08 is local/`NotApplicable`; checkpoint 09 always remains local.
+Use `-ConfigurationPath` on the entry point, or `-ConfigPath` on the standalone
+transfer script, if your defaults file is elsewhere.
+
+Only allowlisted scripts and the validated non-secret plan are published.
+Credentials, SQL/RHEL media, local operator settings and result folders are
+never published with executable bundles. Bundle/request/participant revision,
+manifest and receipt bindings are checked; a hash detects inconsistent content,
+not the identity of its author. Trust depends on the approved source, Entra RBAC
+and your trusted publication command. Failed, stale, malformed or wrong-request
+receipts do not replace the last good local result. A failed/partial host receipt
+can be uploaded to surface its error, but cannot complete the local checkpoint.
+Normal authentication/network errors fail explicitly rather than being treated
+as an absent receipt.
+
+Storage persists and incurs charges until you explicitly clean it up. No
+automatic teardown, lifecycle deletion, anonymous sharing, SAS generation or
+credential storage is configured.
+
 ## Prerequisites and boundaries
 
 - One operator at a time; no scripts are a distributed deployment lock.
-- All five guests installed, booted and reachable, with the sizing and static
-  addresses from earlier checkpoints. No automatic start, rebuild or resize.
-- Windows guest `labadmin` passwords; RHEL `labadmin` SSH access and sudo.
-- Windows OpenSSH Client (`ssh.exe` and `scp.exe`) available **on the host**.
+- Selected guests installed, booted and reachable, with the sizing and static
+  addresses from earlier checkpoints for every selected guest. No automatic start, rebuild or resize.
+- Windows guest `labadmin` passwords for selected guests; RHEL `labadmin` SSH access and sudo when selected.
+- When RHEL is selected, Windows OpenSSH Client (`ssh.exe` and `scp.exe`) available **on the host**.
   Install the optional capability through your approved Windows feature process
   if absent; these scripts do not change host features or restart it.
 - Before accepting an SSH host key, compare its fingerprint with
   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` at the RHEL console.
   No SSH trust checking is disabled. Authentication prompts may repeat.
-- Authorized RHEL repositories/entitlements configured inside Linux before
+- When RHEL is selected, authorized RHEL repositories/entitlements configured inside Linux before
   checkpoint 07 (agent dependencies, including Python if absent) and checkpoint
   08. Red Hat account details are not requested or copied by scripts.
-- Authorized SQL Server 2019 **Enterprise Core** ISO on the host for checkpoint
+- When SQL is selected, authorized SQL Server 2019 **Enterprise Core** ISO on the host for checkpoint
   08 by default, or **Developer** ISO with the explicit host option
   `-SqlEdition Developer` for non-production development/testing only.
   Evaluation media are not supported; editions are not silently substituted. SQL licensing and
@@ -85,7 +233,7 @@ When changing machines, always verify which console you are using.
 ## 06: verify estate and prepare Arc
 
 The local step checks host ownership and blocks active/unknown managed guest
-builds. The host step checks all five running VMs, CPU/RAM, generation, lifecycle
+builds, then discovers guests for a new plan or `-SelectGuests`. The host step checks all selected running VMs, CPU/RAM, generation, lifecycle
 and switch settings. Windows checks include identity, IP, gateway, outbound
 HTTPS and unattended-answer-file removal. RHEL checks identity, version 9.4,
 static IP/gateway, HTTPS and enforcing SELinux.
@@ -105,13 +253,13 @@ their transport.
 
 ## 07: onboard and prove Arc management
 
-`ONBOARD` approves installation of missing Arc agents and connection of all six
-machines. Windows MSI signatures must be valid Microsoft signatures. Linux
+`ONBOARD` approves installation of missing Arc agents and connection of selected
+machines. Windows MSI signatures must be valid Microsoft signatures. Selected Linux
 downloads Microsoft's published installer over HTTPS. Existing registrations
 must match the exact tenant/subscription/group/name/region; no disconnect,
 reconnect or identity adoption is attempted automatically.
 
-The host and four non-SQL guests use the configured primary region. New SQL
+The host and selected non-SQL guests use the configured primary region. New SQL
 guest Arc plans default to **Malaysia West** (`malaysiawest`). Existing bundles
 retain their saved region, including the original Southeast Asia design.
 Review this before approving; the resource-group region does not override Arc
@@ -137,7 +285,7 @@ This option controls the Arc resource location, not the VM's physical location,
 workspace region or SQL licensing. Later optional SQL Arc management features
 have their own regional prerequisites and are not enabled by checkpoints 06-10.
 
-After importing the receipt, the PC verifies six Connected Azure resources,
+After importing the receipt, the PC verifies the selected Connected Azure resources,
 merges and reads back tags, then executes a nonce-based harmless Arc Run Command
 on each machine. Exit zero alone is insufficient; the expected output must
 match. Temporary command records are deleted; cleanup failures are explicit.
@@ -156,7 +304,7 @@ If Arc Run Command is unavailable, you may explicitly omit only the PC probes:
 .\interactive-deployment\Start-Deployment.ps1 -Checkpoint 7 -SkipArcProbe
 ```
 
-This still requires a valid host onboarding receipt and verifies all six machines
+This still requires a valid host onboarding receipt and verifies all selected machines
 are Connected with the expected scope, region, ownership and tags. Local state
 and the bundle plan record `arcRunCommandVerification=Skipped`, not Verified.
 Checkpoint 08 can proceed because its guest tasks use PowerShell Direct/SSH,
@@ -253,7 +401,9 @@ progress is not overwritten by an older PC copy. A matching, unexpired RHEL part
 is retained when SQL is run separately; the SQL edition is recorded in the
 checkpoint 08 receipt and preserved on subsequent RHEL-only runs.
 
-Both must pass with the same bundle/request before local acceptance. A failed
+Every selected workload must pass with the same bundle/request before local acceptance.
+With only SQL or only RHEL selected, the other workload is not required.
+With neither selected, local checkpoint 08 records `NotApplicable`. A failed
 other workload does not erase the successful part's timestamp.
 
 ## 09: enable and validate monitoring
@@ -264,8 +414,8 @@ Run on the PC:
 .\interactive-deployment\Start-Deployment.ps1 -Checkpoint 9
 ```
 
-`MONITOR` approves AMA, two custom-table schemas, four prefixed DCRs and their
-associations, and a focused CPU/SQL-memory/Linux-disk workbook. The original
+`MONITOR` approves AMA and applicable prefixed DCRs/associations, with custom-table
+schemas and SQL-memory/Linux-disk panels only for selected workloads. The original
 large workbook includes optional SQL Arc and Change Tracking dependencies;
 this focused workbook does not pretend those features are deployed.
 
@@ -301,8 +451,9 @@ second checkpoint concurrently. The 20-minute telemetry wait begins only after
 the configuration operations finish.
 
 The final query waits up to 20 minutes for data within the last 10 minutes:
-Heartbeat and Perf on all six exact Arc resource IDs, host Hyper-V dispatch-wait
-counters, SQL performance counters, and both SQL-memory/Linux-disk custom tables.
+Heartbeat and Perf on every selected exact Arc resource ID, host Hyper-V dispatch-wait
+counters, and SQL performance/custom-table or Linux-disk rows only when selected.
+Queries do not reference absent custom tables in a Windows-only demo.
 Query errors fail explicitly; missing data times out with a Failed state, not
 Completed. Fix the issue and rerun checkpoint 09. It does not backfill old data.
 Ingestion and retention incur Azure charges.
@@ -323,7 +474,9 @@ Monitoring must have been verified by checkpoint 09 in the copied bundle;
 that verification no longer expires after 30 minutes. It is not a live health
 check: inspect recent telemetry before a demonstration and rerun checkpoint 09
 if collection appears broken. The scene requires the
-E8 configuration and eight actual host logical processors. D16 is refused:
+full five-guest selection, both installed workloads, E8 configuration and eight
+actual host logical processors. Smaller demos can stop at checkpoint 09;
+checkpoint 10 reports its missing prerequisites. D16 is refused:
 12 busy guest vCPUs do not oversubscribe 16 host vCPUs; there is no automatic
 resize or more aggressive load.
 
@@ -356,7 +509,7 @@ operational lookbacks, severity and automatic resolution settings:
 - **Per-guest scheduling wait:** P95 virtual-processor dispatch wait over
   five minutes, split by guest, above the calibrated threshold in nanoseconds.
 - **Missing heartbeat:** more than ten minutes since the last heartbeat for
-  any of the six exact Arc resource IDs. The query searches one day back and
+  any selected exact Arc resource ID. The query searches one day back and
   treats a machine with no heartbeat in that window as missing.
 
 All three evaluate every five minutes and use the exact lab workspace.
@@ -369,7 +522,7 @@ every individual sample continuously exceeded a threshold.
 2. Enter **one email address** you are authorized to notify.
 3. Type `CALIBRATE` to confirm that the window is quiet. The script queries
    the last 15 minutes through the Log Analytics REST API. It requires fresh
-   scheduling-wait coverage for all five guests over at least 12 minutes and
+   scheduling-wait coverage for all selected guests over at least 12 minutes and
    at least ten distinct minute buckets per guest. Host CPU needs at least
    ten samples, an average below 50%, and a peak below 80%. These guards reject
    missing/stale evidence and obvious load; your quiet-window confirmation
@@ -405,9 +558,12 @@ is ignored (`Global` and `global` are equivalent); a different location is not.
 Unowned name
 collisions, changed criteria/recipient/actions, disabled receivers and extra
 notification channels fail before attaching anything. Existing definitions
-are not overwritten; review intentional configuration changes separately.
+are not overwritten except for an explicitly approved participant-selection
+reconciliation verified against the saved prior definitions.
 If creation partially succeeds, rerun checkpoint 11: approved settings are
-retained and only missing resources are created. No rollback deletes resources
+retained and only missing resources are created. An interrupted approved
+selection reconciliation retains both old and new definitions for safe retries.
+No rollback deletes resources
 or disables a partially created rule. Do not run installers concurrently.
 
 Completed means **configuration read-back passed**, not that an email arrived
@@ -454,7 +610,7 @@ verifies the installed OS rather than rewriting the guided-install receipt.
 
 Phase-two local state is `phase-two\<number>-state.json`; imported host receipts
 are `phase-two\bundle\results\<number>.json`. `AwaitingHost` means preparation
-only. Scope/bundle/request identity, exact machine coverage, Completed status
+only. Scope/bundle/request identity, participant revision, exact selected machine coverage, Completed status
 and timestamps must match; normal receipts expire after 24 hours.
 Receipts are operator-controlled evidence, **not signed attestations**.
 

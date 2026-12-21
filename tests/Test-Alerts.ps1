@@ -254,6 +254,38 @@ try {
         Assert ((Get-Content "$output\state.json" -Raw | ConvertFrom-Json).status -eq 'Completed') 'Launcher did not complete the alerts checkpoint.'
         Assert ($global:AlertTest.resources.Count -eq 4 -and $global:AlertTest.answers.Count -eq 0) 'Launcher used unexpected resources or prompts.'
     }
+    Test 'Small demo alerts require only the selected guest baseline and exact heartbeat participants' {
+        Reset-Alerts
+        $plan.selectionRevision = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+        $plan.guests = @('WIN2022-GUEST')
+        Write-DeploymentJson "$base\phase-two\bundle\plan.json" $plan
+        Assert-Throws { & $script -Configuration $configuration } 'another participant selection'
+        Write-DeploymentJson "$base\phase-two\9-state.json" @{ status = 'Completed'; bundleId = $plan.bundleId; selectionRevision = $plan.selectionRevision }
+        $global:AlertTest.calibration = @(30000,1,15,14,30,15,30,15)
+        & $script -Configuration $configuration
+        $heartbeat = $global:AlertTest.resources["$groupId/providers/Microsoft.Insights/scheduledQueryRules/hv-heartbeat-missing-demo"]
+        $query = $heartbeat.properties.criteria.allOf[0].query
+        Assert ($query -match 'WIN2022-GUEST' -and $query -notmatch 'WIN2025|WIN2019|SQL2019|RHEL94') 'Heartbeat expects unselected guests.'
+        Assert ((Get-Content "$output\state.json" -Raw | ConvertFrom-Json).machines.Count -eq 2) 'Alerts did not record selected coverage.'
+    }
+    Test 'Expanding alert participants recalibrates and retries an interrupted approved reconciliation' {
+        $plan.selectionRevision = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+        $plan.guests = @('WIN2022-GUEST', 'WIN2025-GUEST-01')
+        Write-DeploymentJson "$base\phase-two\bundle\plan.json" $plan
+        Write-DeploymentJson "$base\phase-two\9-state.json" @{ status = 'Completed'; bundleId = $plan.bundleId; selectionRevision = $plan.selectionRevision }
+        $global:AlertTest.calibration = @(40000,2,15,14,30,15,30,15)
+        $global:AlertTest.putFailure = 'hv-guest-contention-high-demo'
+        Set-Answers @('CALIBRATE', 'ALERTS')
+        Assert-Throws { & $script -Configuration $configuration } 'Azure CLI failed'
+        $pending = Get-Content "$output\settings.json" -Raw | ConvertFrom-Json
+        Assert ($pending.previousSettings -and $pending.selectionRevision -eq $plan.selectionRevision) 'Reconciliation lost the old approved definitions.'
+        $global:AlertTest.putFailure = ''
+        Set-Answers @('ALERTS')
+        & $script -Configuration $configuration
+        $heartbeat = $global:AlertTest.resources["$groupId/providers/Microsoft.Insights/scheduledQueryRules/hv-heartbeat-missing-demo"]
+        Assert ($heartbeat.properties.criteria.allOf[0].query -match 'WIN2025-GUEST-01') 'Expanded guest is missing from heartbeat alerts.'
+        Assert (-not (Get-Content "$output\settings.json" -Raw | ConvertFrom-Json).previousSettings) 'Completed reconciliation retained pending settings.'
+    }
 }
 finally {
     Remove-Item -LiteralPath $fixture -Recurse -Force

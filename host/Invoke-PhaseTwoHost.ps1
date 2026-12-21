@@ -27,10 +27,13 @@ $receipt = [ordered]@{
     requestId = $plan.requests."$Checkpoint"; hostName = $plan.hostName
     machines = @(Get-PhaseTwoMachines $plan); completedUtc = $null; parts = @{}
 }
+if ($plan.selectionRevision) { $receipt.selectionRevision = $plan.selectionRevision }
+$workloads = @(Get-PhaseTwoWorkloads $plan)
 if ($Checkpoint -eq 8 -and (Test-Path -LiteralPath $receiptPath)) {
     $prior = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-    if ($prior.requestId -eq $receipt.requestId -and $prior.bundleId -eq $plan.bundleId) {
-        foreach ($part in 'SQL', 'RHEL') {
+    if ($prior.requestId -eq $receipt.requestId -and $prior.bundleId -eq $plan.bundleId -and
+        $prior.selectionRevision -ceq $plan.selectionRevision) {
+        foreach ($part in $workloads) {
             if ($prior.parts.$part -and ([datetime]::UtcNow - [datetime]$prior.parts.$part).TotalHours -lt 24) {
                 $receipt.parts[$part] = $prior.parts.$part
                 if ($part -eq 'SQL') { $receipt.sqlEdition = if ($prior.sqlEdition) { $prior.sqlEdition } else { 'EnterpriseCore' } }
@@ -162,45 +165,52 @@ try {
     switch ($Checkpoint) {
         6 {
             foreach ($machine in (Get-PhaseTwoMachines $plan | Where-Object { $_ -ne 'RHEL94-GUEST' })) { Invoke-WindowsAction $machine Verify }
-            Invoke-LinuxAction Verify
-            Write-Host 'Outer-host Arc is evaluation-only. This applies IMDS egress blocks on all six systems; no agent disable or restart.'
+            if ('RHEL' -in $workloads) { Invoke-LinuxAction Verify }
+            Write-Host 'Outer-host Arc is evaluation-only. This applies IMDS egress blocks on the selected participants; no agent disable or restart.'
             if ((Read-Host 'Type PREPARE to approve metadata protection') -cne 'PREPARE') { throw 'Preparation not approved.' }
             foreach ($machine in (Get-PhaseTwoMachines $plan | Where-Object { $_ -ne 'RHEL94-GUEST' })) { Invoke-WindowsAction $machine Prepare }
-            Invoke-LinuxAction Prepare
+            if ('RHEL' -in $workloads) { Invoke-LinuxAction Prepare }
         }
         7 {
             $previous = Get-Content -LiteralPath (Join-Path $results '6.json') -Raw | ConvertFrom-Json
             Assert-PhaseTwoReceipt $previous $plan 6
-            if ((Read-Host 'Type ONBOARD to install/connect six Arc agents using interactive device-code sign-in') -cne 'ONBOARD') { throw 'Onboarding not approved.' }
+            if ((Read-Host 'Type ONBOARD to install/connect selected Arc agents using interactive device-code sign-in') -cne 'ONBOARD') { throw 'Onboarding not approved.' }
             foreach ($machine in (Get-PhaseTwoMachines $plan | Where-Object { $_ -ne 'RHEL94-GUEST' })) { Invoke-WindowsAction $machine Prepare }
-            Invoke-LinuxAction Prepare
+            if ('RHEL' -in $workloads) { Invoke-LinuxAction Prepare }
             foreach ($machine in (Get-PhaseTwoMachines $plan | Where-Object { $_ -ne 'RHEL94-GUEST' })) { Invoke-WindowsAction $machine Arc }
-            Invoke-LinuxAction Arc
+            if ('RHEL' -in $workloads) { Invoke-LinuxAction Arc }
         }
         8 {
             if (-not $plan.arcVerifiedUtc -or ([datetime]::UtcNow - [datetime]$plan.arcVerifiedUtc).TotalHours -gt 24) {
                 throw 'First complete local checkpoint 7 and copy its refreshed bundle (Arc verification expires after 24 hours).'
             }
+            if ($Workload -ne 'All' -and $Workload -notin $workloads) { throw "Workload $Workload is not selected in this bundle." }
+            if ($workloads.Count -eq 0) {
+                $receipt.workloads = 'NotApplicable'
+                Write-Host 'No SQL or RHEL participants selected. No workload installation required.'
+                break
+            }
             Write-Host "Uses authorized SQL Server 2019 $SqlEdition media and your configured RHEL repositories. SQL licensing is your responsibility. No SQL Arc PAYG enrollment is performed."
-            if ($SqlEdition -eq 'Developer' -and $Workload -in 'All', 'SQL') {
+            if ('SQL' -in $workloads -and $SqlEdition -eq 'Developer' -and $Workload -in 'All', 'SQL') {
                 Write-Warning 'Developer Edition is restricted to non-production development/testing. This is not an Enterprise Core licensing demonstration.'
             }
             if ((Read-Host 'Type WORKLOADS to approve package installation, SQL disks, SQL license terms, and collectors') -cne 'WORKLOADS') { throw 'Workloads not approved.' }
-            if ($Workload -in 'All', 'SQL') {
+            if ('SQL' -in $workloads -and $Workload -in 'All', 'SQL') {
                 $receipt.parts.Remove('SQL')
                 $receipt.Remove('sqlEdition')
                 Install-SqlWorkload
                 $receipt.parts.SQL = [datetime]::UtcNow.ToString('o')
                 $receipt.sqlEdition = $SqlEdition
             }
-            if ($Workload -in 'All', 'RHEL') { Invoke-LinuxAction Workload; $receipt.parts.RHEL = [datetime]::UtcNow.ToString('o') }
-            if (-not $receipt.parts.SQL -or -not $receipt.parts.RHEL) {
+            if ('RHEL' -in $workloads -and $Workload -in 'All', 'RHEL') { Invoke-LinuxAction Workload; $receipt.parts.RHEL = [datetime]::UtcNow.ToString('o') }
+            if (@($workloads | Where-Object { -not $receipt.parts[$_] }).Count) {
                 $receipt.status = 'AwaitingWorkloads'
                 Write-Host 'Selected workload verified. Run the other workload with the same bundle before returning the receipt.'
                 return
             }
         }
         10 {
+            Assert-PhaseTwoCpuParticipants $plan
             if (-not $plan.monitoringVerifiedUtc) {
                 throw 'Monitoring has not been verified in this bundle. Complete local checkpoint 9, then prepare checkpoint 10 and copy the bundle.'
             }
@@ -237,4 +247,5 @@ finally {
     Write-DeploymentJson -Path $receiptPath -Value $receipt
     foreach ($credential in $credentials.Values) { $credential.Password.Dispose() }
     Write-Host "Receipt: $receiptPath. Copy only this result file back to your PC bundle\results folder, then rerun the local checkpoint."
+    Write-Host "For Blob transfers, instead use your bootstrap Sync-DeploymentBundle.ps1 -Mode Upload -Checkpoint $Checkpoint -PlanPath `"$bundle\plan.json`" -StorageAccount <published account>, then rerun the local checkpoint with -UseBlobTransfer."
 }

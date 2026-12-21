@@ -83,7 +83,7 @@ waits | extend JoinKey=1
     }
     if ($values[0] -le 0 -or $values[1] -ne $guests.Count -or $values[2] -lt 10 -or
         $values[3] -lt 12 -or $values[4] -gt 180 -or $values[5] -ge 50 -or $values[6] -ge 80 -or $values[7] -lt 10) {
-        throw 'Calibration requires fresh coverage of all five guests over at least 12 minutes, ten samples per guest/host, and quiet host CPU (average <50%, peak <80%). Wait for a quiet 15-minute window and rerun.'
+        throw 'Calibration requires fresh coverage of all selected guests over at least 12 minutes, ten samples per guest/host, and quiet host CPU (average <50%, peak <80%). Wait for a quiet 15-minute window and rerun.'
     }
     return @{
         p95Ns = [double]$values[0]
