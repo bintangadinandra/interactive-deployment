@@ -108,9 +108,9 @@ function Get-DeploymentAlertDefinitions {
             }
         }
     }
-    $kit = Join-Path (Split-Path -Parent $Root) 'lab-kit'
+    $assets = Join-Path $Root 'assets'
     foreach ($name in 'hv-host-cpu-high', 'hv-guest-contention-high', 'hv-heartbeat-missing') {
-        $source = Get-Content -LiteralPath (Join-Path $kit "alerts\$name.json") -Raw
+        $source = Get-Content -LiteralPath (Join-Path $assets "alerts\$name.json") -Raw
         $body = Convert-PhaseTwoMonitoringPayload $source $Plan
         $body.name = "$name-$($Plan.resourcePrefix)"
         $body.properties.displayName = $body.name

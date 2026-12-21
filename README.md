@@ -112,7 +112,7 @@ After checkpoint 01 reports success:
 ```
 
 Press Enter to reuse the same four saved inputs, then choose a host size by
-entering `Standard_E8s_v6` or `Standard_D16s_v6`. The choice is saved as
+entering `Standard_E8s_v6`, `Standard_E8s_v7` or `Standard_D16s_v6`. The choice is saved as
 `hostVmSize` in `deployment.json` and reused on Enter in later runs. Older
 defaults files automatically start with `Standard_E8s_v6`; checkpoint 01 also
 preserves a previously selected host size without prompting for it.
@@ -120,12 +120,13 @@ preserves a previously selected host size without prompting for it.
 | Host option | Capacity | Required available family and regional quota |
 |---|---|---|
 | `Standard_E8s_v6` (default) | 8 vCPUs / 64 GiB | 8 vCPUs in ESv6 and 8 total regional vCPUs |
+| `Standard_E8s_v7` | 8 vCPUs / 64 GiB | 8 vCPUs in the SKU-reported family and 8 total regional vCPUs |
 | `Standard_D16s_v6` | 16 vCPUs / 64 GiB | 16 vCPUs in DSv6 and 16 total regional vCPUs |
 
 D16s_v6 can use your existing **DSv6** quota while ESv6 approval is pending.
 Quota for another D-series family (for example Ddsv6) is not interchangeable.
 D8s_v6 is not offered because its 32 GiB RAM cannot fit the planned 44 GiB of
-static guest memory. Both offered sizes support nested virtualization and require
+static guest memory. All offered sizes support nested virtualization and require
 accelerated networking.
 
 **Demo caveat:** the original 12-busy-vCPU scene intentionally exceeds an
@@ -141,7 +142,7 @@ subscription.
 | Resource / setting | Value for prefix `demo` |
 |---|---|
 | VM / Windows computer name | `vm-demo` |
-| Size | Selected E8s_v6 or D16s_v6 option above |
+| Size | Selected E8s_v6, E8s_v7 or D16s_v6 option above |
 | OS | Windows Server 2025 Datacenter Gen2 x64, exact image version resolved before preview |
 | Security type | Standard, not Trusted Launch |
 | NIC | `nic-demo`, accelerated networking enabled, dynamic private IP in `snet-demo` |
@@ -175,7 +176,10 @@ The password is an ARM `secureString`, never a command-line argument, template
 output, saved default, or checkpoint-state value. Azure CLI receives a temporary
 parameter-file path. The file is created outside the repository in a uniquely
 named `%LOCALAPPDATA%\ArcMonitorDeployment\Private\` subdirectory whose ACL is
-restricted to your Windows account, SYSTEM and Administrators. Normal completion,
+restricted to your Windows account, SYSTEM and Administrators. In Azure Cloud Shell
+(PowerShell on Linux), it is instead created under the system temporary directory
+with owner-only permissions (mode `700`); `LOCALAPPDATA` and Windows ACL tools are
+not required. Normal completion,
 errors and cancellation remove that directory. If the terminal/process is
 forcibly terminated, securely remove any leftover credential directory before
 retrying. The preview uses resource IDs only, not full resource payloads.
@@ -375,8 +379,10 @@ silently detached. The new-build result records SHA-256 for audit. This hash is
 not a comparison with an independently published Microsoft checksum.
 
 The [host payload](host/Build-WindowsGuest.ps1) reuses the repository's
-[Windows builder](../lab-kit/build-guest.ps1), embedded in the compiled Bicep
+[Windows builder](assets/build-guest.ps1), embedded in the compiled Bicep
 template rather than fetched as executable code from the internet.
+Keep the [assets folder](assets/) with the checkout when copying it to
+Cloud Shell or another workspace: Bicep reads the builder at compile time.
 `-ExpectedHostName` adapts its original `HV-HOST-01` guard to this lab's host;
 the original default is unchanged. `-ProtectBuildFiles` restricts the VHDX
 to SYSTEM/Administrators before writing the temporary answer file.
@@ -423,7 +429,9 @@ retains its execution ID and Running status with an error so it can be resumed.
   password from privileged administrators of the host or guest.
 - The operator PC temporarily writes it in a uniquely named restricted
   directory under `%LOCALAPPDATA%\ArcMonitorDeployment\Private`, then removes
-  that directory after submission. Forced process termination can interrupt
+  that directory after submission. Azure Cloud Shell uses a uniquely named
+  system temporary directory with owner-only permissions (mode `700`) instead.
+  Forced process termination can interrupt
   cleanup; securely remove only the abandoned private directory before retrying.
 - Windows unattended setup temporarily stores the password **inside the
   protected guest VHDX**. First boot deletes the answer files, and verification
@@ -541,10 +549,10 @@ The secondary-region Change Tracking workspace is deferred until the management
 checkpoint so this first checkpoint does not silently deploy outside your chosen
 region.
 
-The original [lab kit](../lab-kit/README.md) still uses its original fixed names.
-This checkpoint does **not** rewrite those scripts or dashboards. Future
-checkpoints must consume the generated outputs and consistently map the prefix
-before the original lab kit can be used against these resources.
+Reusable scripts and monitoring payloads are included in [assets](assets/);
+no sibling lab-kit checkout is required. The payloads retain their original
+defaults; the interactive checkpoints supply the planned host identity and map
+monitoring payloads to the selected deployment scope.
 
 ## Offline validation
 

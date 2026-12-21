@@ -11,6 +11,7 @@ param imageVersion string
 
 @allowed([
   'Standard_E8s_v6'
+  'Standard_E8s_v7'
   'Standard_D16s_v6'
 ])
 param vmSize string = 'Standard_E8s_v6'

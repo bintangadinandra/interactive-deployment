@@ -75,7 +75,7 @@ function az {
         'vm list-skus' {
             $size = $a[[Array]::IndexOf($a, '--size') + 1]
             $isDSeries = $size -eq 'Standard_D16s_v6'
-            $family = if ($isDSeries) { 'standardDSv6Family' } else { 'standardESv6Family' }
+            $family = if ($isDSeries) { 'standardDSv6Family' } elseif ($size -eq 'Standard_E8s_v7') { 'standardESv7Family' } else { 'standardESv6Family' }
             $cpus = if ($isDSeries) { '16' } else { '8' }
             @(@{
                 name = $size; family = $family
@@ -91,6 +91,7 @@ function az {
         'vm list-usage' {
             @(
                 @{ name = @{ value = 'standardESv6Family'; localizedValue = 'Standard ESv6 Family' }; limit = $global:HostTest.familyLimit; currentValue = 0 }
+                @{ name = @{ value = 'standardESv7Family'; localizedValue = 'Standard ESv7 Family' }; limit = $global:HostTest.familyLimit; currentValue = 0 }
                 @{ name = @{ value = 'standardDSv6Family'; localizedValue = 'Standard DSv6 Family' }; limit = $global:HostTest.dFamilyLimit; currentValue = $global:HostTest.dFamilyUsage }
                 @{ name = @{ value = 'cores'; localizedValue = 'Total Regional vCPUs' }; limit = $global:HostTest.regionalLimit; currentValue = 0 }
             )
@@ -228,6 +229,43 @@ function Test([string]$Name, [scriptblock]$Action) {
 }
 
 try {
+    Test 'Cloud Shell creates owner-only temporary directories without LOCALAPPDATA and reports mkdir failures' {
+        $originalOS = $env:OS
+        $savedLocalAppData = $env:LOCALAPPDATA
+        $directory = $null
+        function mkdir {
+            Assert (($args[0..1] -join ' ') -eq '-m 700') 'Directory was not created with owner-only permissions.'
+            $global:LASTEXITCODE = if ($global:HostTest.mkdirFails) { 1 } else { 0 }
+            if (-not $global:HostTest.mkdirFails) { New-Item -ItemType Directory -Path $args[-1] | Out-Null }
+        }
+        try {
+            $env:OS = 'Linux'
+            $env:LOCALAPPDATA = $null
+            $directory = New-DeploymentPrivateDirectory
+            Assert (Test-Path -LiteralPath $directory) 'Temporary directory was not created.'
+            Assert ((Split-Path -Parent $directory) -eq ([IO.Path]::GetTempPath()).TrimEnd('\', '/')) 'Directory is not under the system temporary path.'
+            $global:HostTest.mkdirFails = $true
+            Assert-Throws { New-DeploymentPrivateDirectory } 'owner-only permissions'
+        }
+        finally {
+            $env:OS = $originalOS
+            $env:LOCALAPPDATA = $savedLocalAppData
+            if ($directory) { Remove-Item -LiteralPath $directory -Force }
+        }
+    }
+    Test 'E8s v7 validates and deploys using eight vCPUs and its own family quota' {
+        Assert (Test-DeploymentInput -Name hostVmSize -Value 'Standard_E8s_v7') 'E8s v7 was rejected.'
+        Assert (-not (Test-DeploymentInput -Name hostVmSize -Value 'Standard_E8s_v8')) 'Unsupported size was accepted.'
+        $global:HostTest.configuration.hostVmSize = 'Standard_E8s_v7'
+        $global:HostTest.resources[$global:HostTest.vmId].properties.hardwareProfile.vmSize = 'Standard_E8s_v7'
+        $global:HostTest.familyLimit = 7
+        Assert-Throws { Invoke-HostCheckpoint } 'Insufficient standardESv7Family quota.*8 required'
+        $global:HostTest.familyLimit = 8
+        $global:HostTest.answers.Enqueue('PREVIEW'); $global:HostTest.answers.Enqueue('DEPLOY')
+        Invoke-HostCheckpoint
+        $state = Get-Content -LiteralPath $global:HostTest.statePath -Raw | ConvertFrom-Json
+        Assert ($state.vmSize -eq 'Standard_E8s_v7' -and $state.status -eq 'Completed') 'E8s v7 deployment did not verify.'
+    }
     Test 'Verification-only mode never creates a missing host' {
         Assert-Throws {
             & "$fixture\checkpoints\02-HyperVHost.ps1" -Configuration $global:HostTest.configuration -VerifyOnly

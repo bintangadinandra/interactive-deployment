@@ -4,14 +4,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('hv-phase-two-' + [guid]::NewGuid().ToString('N'))
 $deployment = Join-Path $fixture 'interactive-deployment'
 New-Item -ItemType Directory -Path $deployment -Force | Out-Null
-foreach ($directory in 'shared', 'checkpoints', 'host') {
+foreach ($directory in 'shared', 'checkpoints', 'host', 'assets') {
     Copy-Item -LiteralPath (Join-Path $root $directory) -Destination $deployment -Recurse
-}
-$kit = Join-Path $fixture 'lab-kit'
-New-Item -ItemType Directory -Path $kit -Force | Out-Null
-foreach ($name in 'guest-sql.ps1', 'Install-LabSql2019.ps1', 'Install-LabSqlMemoryCollector.ps1', 'memory-collector.ps1',
-    'Start-LabCpuScene.ps1', 'install-rhel-observers.sh', 'storage', 'dcr', 'schema') {
-    Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $root) "lab-kit\$name") -Destination $kit -Recurse
 }
 . "$deployment\shared\Common.ps1"
 . "$deployment\shared\PhaseTwo.ps1"
@@ -245,7 +239,14 @@ try {
     Test 'Checkpoint 6 prepares a non-secret LF-normalized bundle but does not complete' {
         & $script -Configuration $configuration -Checkpoint 6
         Assert ((Get-Content "$phase\6-state.json" -Raw | ConvertFrom-Json).status -eq 'AwaitingHost') 'Expected AwaitingHost.'
-        Assert (Test-Path "$bundle\host\assets\hv-storage-collector.py") 'Collector missing from bundle.'
+        foreach ($asset in 'guest-sql.ps1', 'Install-LabSql2019.ps1', 'Install-LabSqlMemoryCollector.ps1', 'memory-collector.ps1',
+            'Start-LabCpuScene.ps1', 'install-rhel-observers.sh', 'storage\hv-storage-collector.py', 'storage\hv-storage-collector.service') {
+            $destination = Join-Path "$bundle\host\assets" (Split-Path -Leaf $asset)
+            Assert (Test-Path -LiteralPath $destination -PathType Leaf) "Bundle asset missing: $asset."
+            $expected = [IO.File]::ReadAllText((Join-Path "$deployment\assets" $asset))
+            if ([IO.Path]::GetExtension($asset) -in '.sh', '.py', '.service') { $expected = $expected.Replace("`r`n", "`n") }
+            Assert ([IO.File]::ReadAllText($destination) -ceq $expected) "Bundle asset content differs: $asset."
+        }
         Assert (-not [IO.File]::ReadAllText("$bundle\host\PhaseTwoLinux.sh").Contains("`r")) 'Linux payload contains CRLF.'
         Assert (@($global:PhaseTwoTest.calls | Where-Object { $_ -match 'vm run-command invoke' }).Count -eq 0) 'Preparation invoked host commands.'
         Assert ((Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json).sqlArcRegion -eq 'malaysiawest') 'New SQL Arc plans must default to Malaysia West.'
@@ -356,11 +357,11 @@ try {
         Assert-Throws { Assert-PhaseTwoTelemetryRows @($rows | Where-Object { $_.ResourceId -notlike '*/WIN2025-GUEST-01' }) $plan } 'WIN2025'
     }
     Test 'DCR adaptation does not change repository source or leave old scope' {
-        $source = Get-Content "$kit\dcr\dcr-linux-guests.json" -Raw
+        $source = Get-Content "$deployment\assets\dcr\dcr-linux-guests.json" -Raw
         $body = Convert-PhaseTwoMonitoringPayload $source $plan
         Assert ($body.location -eq 'eastus') 'Wrong region.'
         Assert ($body.properties.destinations.logAnalytics[0].workspaceResourceId -eq "$groupId/providers/Microsoft.OperationalInsights/workspaces/law-demo") 'Wrong workspace.'
-        Assert ((Get-Content "$kit\dcr\dcr-linux-guests.json" -Raw) -ceq $source) 'Source payload changed.'
+        Assert ((Get-Content "$deployment\assets\dcr\dcr-linux-guests.json" -Raw) -ceq $source) 'Source payload changed.'
         Assert-Throws { Convert-PhaseTwoMonitoringPayload '{"name":"<UNRESOLVED>"}' $plan } 'unresolved'
     }
     Test 'Provisioning waits for acceptance but rejects terminal failure and timeout' {

@@ -205,7 +205,7 @@ try {
                 throw 'Monitoring has not been verified in this bundle. Complete local checkpoint 9, then prepare checkpoint 10 and copy the bundle.'
             }
             $logical = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
-            if ($plan.hostVmSize -ne 'Standard_E8s_v6' -or $logical -ne 8) { throw 'This 12-worker scene requires the planned E8 host with eight logical processors. No automatic resize or heavier scene.' }
+            if ($plan.hostVmSize -notin 'Standard_E8s_v6', 'Standard_E8s_v7' -or $logical -ne 8) { throw 'This 12-worker scene requires the planned E8 host with eight logical processors. No automatic resize or heavier scene.' }
             $sqlSession = New-PSSession -VMName SQL2019-GUEST -Credential (Get-PhaseTwoCredential SQL2019-GUEST)
             try {
                 Invoke-Command -Session $sqlSession -ScriptBlock {

@@ -139,7 +139,7 @@ function Get-Service { param($Name, $ErrorAction); if ($global:PhaseTwoHostTest.
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('hv-phase-two-host-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path "$fixture\assets" -Force | Out-Null
 Copy-Item -LiteralPath "$root\host\PhaseTwoSql.ps1" -Destination $fixture
-Copy-Item -LiteralPath "$(Split-Path -Parent $root)\lab-kit\guest-sql.ps1" -Destination "$fixture\assets"
+Copy-Item -LiteralPath "$root\assets\guest-sql.ps1" -Destination "$fixture\assets"
 $originalName = $env:COMPUTERNAME
 try {
     $testMachineName = [Net.Dns]::GetHostName()
@@ -198,7 +198,7 @@ try {
         $global:PhaseTwoHostTest.networkCount = 1
     }
     $env:COMPUTERNAME = 'SQL2019-GUEST'
-    . "$(Split-Path -Parent $root)\lab-kit\guest-sql.ps1"
+    . "$root\assets\guest-sql.ps1"
     Test 'Collector waits for delayed task start and accepts a fresh parseable row' {
         $global:PhaseTwoHostTest.collectorLogs = @([pscustomobject]@{
             FullName = 'C:\HV-Demo\logs\sql-memory-test.json'; Length = 24
@@ -269,7 +269,7 @@ try {
         $global:PhaseTwoHostTest.rawDisk = $null
     }
     $installerAst = [Management.Automation.Language.Parser]::ParseFile(
-        "$(Split-Path -Parent $root)\lab-kit\Install-LabSql2019.ps1", [ref]$tokens, [ref]$errors)
+        "$root\assets\Install-LabSql2019.ps1", [ref]$tokens, [ref]$errors)
     # Keep the real installer flow; the already-loaded SQL helper is replaced only at the database boundary.
     $installerBody = @($installerAst.EndBlock.Statements | Where-Object {
         $_ -isnot [Management.Automation.Language.PipelineAst] -or
@@ -320,7 +320,7 @@ try {
         $global:PhaseTwoHostTest.sqlInstalled = $false
     }
     $env:COMPUTERNAME = 'vm-demo'
-    $cpu = Join-Path (Split-Path -Parent $root) 'lab-kit\Start-LabCpuScene.ps1'
+    $cpu = Join-Path $root 'assets\Start-LabCpuScene.ps1'
     Test 'CPU scene starts twelve workers only on Windows neighbours and cleans their exact PIDs' {
         & $cpu -ExpectedHostName vm-demo -Seconds 30
         Assert ($global:PhaseTwoHostTest.started -eq 12 -and $global:PhaseTwoHostTest.stopped.Count -eq 12) 'Wrong worker/cleanup count.'

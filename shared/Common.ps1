@@ -11,7 +11,7 @@ function Test-DeploymentInput {
         'resourceGroup' { return ($Value -cmatch '^[A-Za-z0-9_.()-]{1,90}$' -and -not $Value.EndsWith('.')) }
         'region' { return ($Value -cmatch '^[a-z][a-z0-9]{2,30}$') }
         'resourcePrefix' { return ($Value -cmatch '^[a-z][a-z0-9]{0,7}$') }
-        'hostVmSize' { return ($Value -cin 'Standard_E8s_v6', 'Standard_D16s_v6') }
+        'hostVmSize' { return ($Value -cin 'Standard_E8s_v6', 'Standard_E8s_v7', 'Standard_D16s_v6') }
         default { throw "Unknown deployment setting: $Name" }
     }
 }
@@ -148,6 +148,12 @@ function Read-HostDeploymentPassword {
 }
 
 function New-DeploymentPrivateDirectory {
+    if ($env:OS -ne 'Windows_NT') {
+        $directory = Join-Path ([IO.Path]::GetTempPath()) ('ArcMonitorDeployment-' + [guid]::NewGuid().ToString('N'))
+        & mkdir -m 700 -- $directory
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot create the temporary credential directory with owner-only permissions.' }
+        return $directory
+    }
     $directory = Join-Path $env:LOCALAPPDATA ("ArcMonitorDeployment\Private\" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     try {

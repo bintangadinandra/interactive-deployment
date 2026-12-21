@@ -35,8 +35,8 @@ foreach ($name in $labels.Keys) {
     $configuration[$name] = Read-DeploymentSetting -Name $name -Label $labels[$name] -DefaultValue $configuration[$name]
 }
 if ($Checkpoint -eq 2) {
-    Write-Host 'Host options: Standard_E8s_v6 (8 vCPU / 64 GiB) or Standard_D16s_v6 (16 vCPU / 64 GiB).'
-    $configuration.hostVmSize = Read-DeploymentSetting -Name 'hostVmSize' -Label 'Host VM size (Standard_E8s_v6 or Standard_D16s_v6)' -DefaultValue $configuration.hostVmSize
+    Write-Host 'Host options: Standard_E8s_v6 or Standard_E8s_v7 (8 vCPU / 64 GiB), or Standard_D16s_v6 (16 vCPU / 64 GiB).'
+    $configuration.hostVmSize = Read-DeploymentSetting -Name 'hostVmSize' -Label 'Host VM size (Standard_E8s_v6, Standard_E8s_v7 or Standard_D16s_v6)' -DefaultValue $configuration.hostVmSize
 }
 
 $account = Invoke-DeploymentAz -SubscriptionId $configuration.subscriptionId -Arguments @('account', 'show', '-o', 'json') | ConvertFrom-Json

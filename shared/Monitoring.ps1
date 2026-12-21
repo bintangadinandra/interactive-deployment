@@ -47,7 +47,7 @@ function Invoke-PhaseTwoMonitoring {
     }
     Write-Host 'Monitoring preflight: checking existing resource ownership...'
     $existing = Invoke-DeploymentAz $sub @('resource', 'list', '-g', $Plan.resourceGroup, '-o', 'json') | ConvertFrom-Json
-    $kit = Join-Path (Split-Path -Parent $Root) 'lab-kit'
+    $assets = Join-Path $Root 'assets'
     $mapping = [ordered]@{
         'dcr-hyperv-host' = @($Plan.hostName)
         'dcr-windows-guests' = @('WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST')
@@ -56,7 +56,7 @@ function Invoke-PhaseTwoMonitoring {
     }
     $payloads = @()
     foreach ($name in $mapping.Keys) {
-        $body = Convert-PhaseTwoMonitoringPayload (Get-Content (Join-Path $kit "dcr\$name.json") -Raw) $Plan
+        $body = Convert-PhaseTwoMonitoringPayload (Get-Content (Join-Path $assets "dcr\$name.json") -Raw) $Plan
         $body | Add-Member -NotePropertyName tags -NotePropertyValue (Get-PhaseTwoTags $Plan) -Force
         foreach ($destination in $body.properties.destinations.logAnalytics) {
             if ($destination.workspaceResourceId -ne $workspaceId) { throw 'DCR points outside the intended workspace.' }
@@ -111,7 +111,7 @@ function Invoke-PhaseTwoMonitoring {
         Write-DeploymentJson $file $Body
         Invoke-DeploymentAz $sub @('rest', '--method', 'put', '--url', "${Id}?api-version=$Api", '--body', "@$file", '-o', 'none') | Out-Null
     }
-    foreach ($schema in Get-ChildItem (Join-Path $kit 'schema\*-table.json')) {
+    foreach ($schema in Get-ChildItem (Join-Path $assets 'schema\*-table.json')) {
         $body = Get-Content $schema.FullName -Raw | ConvertFrom-Json
         $name = $body.properties.schema.name
         if ($name -notin 'HvSqlMemory_CL', 'HvLinuxDisk_CL') { throw "Unexpected table schema: $name." }

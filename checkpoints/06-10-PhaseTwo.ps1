@@ -122,10 +122,10 @@ try {
     foreach ($file in 'Common.ps1', 'PhaseTwo.ps1') {
         Copy-Item -LiteralPath (Join-Path $root "shared\$file") -Destination (Join-Path $bundle "shared\$file") -Force
     }
-    $kit = Join-Path (Split-Path -Parent $root) 'lab-kit'
+    $assets = Join-Path $root 'assets'
     foreach ($file in 'guest-sql.ps1', 'Install-LabSql2019.ps1', 'Install-LabSqlMemoryCollector.ps1', 'memory-collector.ps1',
         'Start-LabCpuScene.ps1', 'install-rhel-observers.sh', 'storage\hv-storage-collector.py', 'storage\hv-storage-collector.service') {
-        Copy-Item -LiteralPath (Join-Path $kit $file) -Destination (Join-Path $bundle 'host\assets') -Force
+        Copy-Item -LiteralPath (Join-Path $assets $file) -Destination (Join-Path $bundle 'host\assets') -Force
     }
     foreach ($linuxFile in Get-ChildItem (Join-Path $bundle 'host') -Recurse -File | Where-Object { $_.Extension -in '.sh', '.py', '.service' }) {
         $text = [IO.File]::ReadAllText($linuxFile.FullName).Replace("`r`n", "`n")

@@ -20,7 +20,7 @@ param runId string
 @secure()
 param guestPassword string
 
-var builder = base64(loadTextContent('../../lab-kit/build-guest.ps1'))
+var builder = base64(loadTextContent('../assets/build-guest.ps1'))
 var plan = base64(loadTextContent('../shared/Get-WindowsGuestPlan.ps1'))
 var script = replace(replace(loadTextContent('../host/Build-WindowsGuest.ps1'), '__BUILDER_BASE64__', builder), '__GUEST_PLAN_BASE64__', plan)
 var suffixes = {

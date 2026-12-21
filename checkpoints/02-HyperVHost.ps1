@@ -24,7 +24,7 @@ $local = Join-Path $base 'host'
 $statePath = Join-Path $local 'state.json'
 $vmName = "vm-$prefix"
 $vmSize = $Configuration.hostVmSize
-$requiredCpus = if ($vmSize -eq 'Standard_E8s_v6') { 8 } else { 16 }
+$requiredCpus = if ($vmSize -eq 'Standard_D16s_v6') { 16 } else { 8 }
 if ($vmSize -eq 'Standard_D16s_v6') {
     Write-Host 'D16s_v6 has 16 host vCPUs: the original 12-busy-vCPU contention scene needs tuning; this checkpoint does not change demo workloads.' -ForegroundColor Yellow
 }

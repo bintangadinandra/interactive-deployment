@@ -7,8 +7,8 @@ New-Item -ItemType Directory -Path $root -Force | Out-Null
 foreach ($directory in 'shared', 'checkpoints', 'Start-Deployment.ps1') {
     Copy-Item -LiteralPath (Join-Path $sourceRoot $directory) -Destination $root -Recurse
 }
-New-Item -ItemType Directory -Path (Join-Path $fixture 'lab-kit') -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $sourceRoot) 'lab-kit\alerts') -Destination (Join-Path $fixture 'lab-kit') -Recurse
+New-Item -ItemType Directory -Path (Join-Path $root 'assets') -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $sourceRoot 'assets\alerts') -Destination (Join-Path $root 'assets') -Recurse
 . "$root\shared\Common.ps1"
 . "$root\shared\PhaseTwo.ps1"
 . "$root\shared\Monitoring.ps1"

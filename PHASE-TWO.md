@@ -135,8 +135,7 @@ Changing only the host copy or editing receipts is not supported.
 `-SqlArcRegion southeastasia` remains available for the original lab design.
 This option controls the Arc resource location, not the VM's physical location,
 workspace region or SQL licensing. Later optional SQL Arc management features
-have their own regional prerequisites; the legacy lab-kit SQL Arc enablement
-script still expects Southeast Asia and is not deployed by checkpoints 06-10.
+have their own regional prerequisites and are not enabled by checkpoints 06-10.
 
 After importing the receipt, the PC verifies six Connected Azure resources,
 merges and reads back tags, then executes a nonce-based harmless Arc Run Command
@@ -349,7 +348,7 @@ After local checkpoint 09 is Completed for the same bundle, run **on your PC**:
 
 No host bundle copy or rerun of the CPU scene is required for configuration.
 The [alerts checkpoint](checkpoints/11-Alerts.ps1) reuses the repository's
-three selected [alert payloads](../lab-kit/alerts/), preserving their
+three selected [alert payloads](assets/alerts/), preserving their
 operational lookbacks, severity and automatic resolution settings:
 
 - **Host CPU:** average hypervisor logical-processor `_Total` utilization
