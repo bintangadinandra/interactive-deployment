@@ -77,8 +77,8 @@ For checkpoints 06, 07, 08 and 10:
 2. The script prints a **bundle folder**, under the ignored
    `.local\<subscription>\<resource-group>\<prefix>\phase-two\bundle`.
    Copy that entire folder to the Azure host, for example `F:\Build\phase-two`.
-   Use an organization-approved transfer mechanism, or enable the authenticated
-   Blob workflow below. Basic Bastion does not provide native file transfer.
+   Use an organization-approved transfer mechanism, or enable the Run Command
+   or authenticated Blob workflow below. Basic Bastion does not provide native file transfer.
    The bundle contains code, non-secret scope settings and result receipts,
    not credentials, the private environment file or installation media.
 3. Connect through Bastion. Open **elevated Windows PowerShell** on the host:
@@ -96,6 +96,86 @@ For checkpoints 06, 07, 08 and 10:
 
 Checkpoint 09 is entirely local. Use the same `-Checkpoint` selector for 7-10.
 When changing machines, always verify which console you are using.
+
+## Optional Run Command transfers
+
+For small script bundles, `-UseRunCommandTransfer` avoids storage networking
+and repeated bundle/receipt copying. Manual transfer remains the default;
+the existing `-UseBlobTransfer` option is unchanged. Choose only one transfer
+switch per invocation. Run Command transfer is supported on local checkpoints
+06, 07, 08 and 10; Windows-only checkpoint 08 is still local/`NotApplicable`,
+and checkpoints 09 and 11 do not need a host bundle.
+
+From your up-to-date PC/Cloud Shell checkout:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 6 -UseRunCommandTransfer
+# To change an existing guest selection:
+.\Start-Deployment.ps1 -Checkpoint 6 -SelectGuests -UseRunCommandTransfer
+```
+
+The coordinator copies allowlisted scripts and the validated, non-secret plan
+through **Azure VM Run Command**, checks the reconstructed content, and prints
+the host folder and commands. No storage initialization, host Git checkout,
+host-side transfer CLI or transfer-specific host Azure login is needed.
+Existing guest credential prompts, approvals and Arc device-code sign-ins
+remain interactive and unchanged.
+
+Connect through Bastion and run the printed commands in **elevated Windows
+PowerShell**. The folder is under the host's
+`$env:ProgramData\InteractiveDeployment\Transfers\<transfer-id>\bundle`:
+
+```powershell
+Set-Location '<printed-host-bundle-folder>'
+.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 6
+```
+
+Then rerun the same local command:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 6 -UseRunCommandTransfer
+```
+
+It retrieves and validates `results\6.json` automatically. There is no host
+`Upload` command or manual receipt copy. Repeat with checkpoint 07, applicable
+workload checkpoint 08, and optional CPU checkpoint 10. Run Command only
+transfers files; it never runs the onboarding/workload/CPU script for you.
+
+Checkpoint 07 automatically receives the matching accepted checkpoint 06
+receipt. Checkpoint 08 retries reuse the same host folder so partial SQL/RHEL
+progress is retained. Failed/partial receipts report their status but cannot
+complete the local checkpoint or replace the last good local receipt.
+Finish/retry the interactive host work in that same folder, then rerun locally.
+Local receipt identity, selection, freshness and workload checks still apply.
+
+### Requirements and limits
+
+- The Azure VM Agent must remain ready, with its required outbound HTTPS
+  connectivity to Azure. The operator needs permission to invoke Azure VM
+  Run Command on the host. This is not Arc Run Command and needs no inbound
+  RDP/SSH port, Blob access, new storage resources or private endpoint.
+- Run only one host Run Command operation at a time; do not overlap transfers
+  with guest builds or other Run Command operations. Transfers are chunked
+  and can take multiple calls; they are not intended for ISO/VHD/media.
+- Executable inputs are allowlisted; credentials, installation media, operator
+  settings and unrelated receipts are excluded. Bundles are limited to 5 MiB
+  of source files and 3 MiB of base64 compressed payload. Receipts are limited
+  to 1 MiB and read in chunks below Run Command's 4,096-byte output limit.
+  Hashes check consistency, not author identity: trust still depends on the
+  reviewed checkout, Azure authentication/RBAC and the host.
+- Interrupted uploads can be retried. Authentication, VM Agent, malformed-output
+  and integrity errors fail explicitly, never as a successful missing receipt.
+  A ready bundle is pinned and not overwritten or reuploaded on every poll.
+  Use `-RefreshHostStep` only when intentionally requesting fresh host execution
+  (including using updated host scripts); selection changes also create a fresh
+  request/folder. Old folders and results are not deleted.
+- Keep the operator's ignored `.local` state, including
+  `phase-two\run-command-transfer\<checkpoint>-run-command.json`, when resuming.
+  Losing a publication pin requires sending a fresh bundle and rerunning host
+  work. To switch between manual, Blob and Run Command, finish/accept pending
+  work using its original method first; then select another method for the next
+  checkpoint. Nothing automatically removes previously provisioned Blob storage
+  or changes its networking/RBAC or charges.
 
 ## Optional authenticated Blob transfers
 

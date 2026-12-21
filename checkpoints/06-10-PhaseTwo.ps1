@@ -6,12 +6,15 @@ param(
     [switch]$SkipArcProbe,
     [switch]$SelectGuests,
     [switch]$UseBlobTransfer,
+    [switch]$UseRunCommandTransfer,
     [ValidateSet('malaysiawest', 'southeastasia')][string]$SqlArcRegion
 )
 $ErrorActionPreference = 'Stop'
 if ($SkipArcProbe -and $Checkpoint -ne 7) { throw '-SkipArcProbe is supported only for checkpoint 7.' }
 if ($SelectGuests -and $Checkpoint -ne 6) { throw '-SelectGuests is supported only for checkpoint 6.' }
 if ($UseBlobTransfer -and $Checkpoint -notin 6, 7, 8, 10) { throw '-UseBlobTransfer applies only to host checkpoints 6, 7, 8 and 10.' }
+if ($UseRunCommandTransfer -and $Checkpoint -notin 6, 7, 8, 10) { throw '-UseRunCommandTransfer applies only to host checkpoints 6, 7, 8 and 10.' }
+if ($UseBlobTransfer -and $UseRunCommandTransfer) { throw 'Choose either -UseBlobTransfer or -UseRunCommandTransfer, not both.' }
 $root = Split-Path -Parent $PSScriptRoot
 . "$root\shared\Common.ps1"
 . "$root\shared\PhaseTwo.ps1"
@@ -182,6 +185,21 @@ try {
     if ($UseBlobTransfer) {
         $transfer = & (Join-Path $root 'Sync-DeploymentBundle.ps1') -Mode Receive -Checkpoint $Checkpoint -PlanPath $planPath -AllowMissing
         if ($transfer.status -in 'NotPublished', 'NotAvailable') { Write-Host "Blob receipt: $($transfer.status)." }
+    }
+    if ($UseRunCommandTransfer) {
+        . "$root\shared\BundleTransfer.ps1"
+        . "$root\shared\RunCommandTransfer.ps1"
+        $transfer = Sync-RunCommandBundleTransfer $plan $Checkpoint $bundle $root (Join-Path $phaseRoot 'run-command-transfer')
+        if ($transfer.status -eq 'NotAvailable') {
+            $state.status = 'AwaitingHost'
+            $state.transfer = @{ method = 'RunCommand'; bundlePath = $transfer.bundlePath }
+            $hostPath = $transfer.bundlePath.Replace("'", "''")
+            Write-Host 'Bundle is on the host. In its elevated, interactive Windows PowerShell console, run:'
+            Write-Host "Set-Location '$hostPath'"
+            Write-Host ".\host\Invoke-PhaseTwoHost.ps1 -Checkpoint $Checkpoint"
+            Write-Host "Then rerun local checkpoint $Checkpoint with -UseRunCommandTransfer. Its receipt will be retrieved automatically; no Upload command is needed."
+            return
+        }
     }
     if (-not (Test-Path -LiteralPath $receiptPath)) {
         $state.status = 'AwaitingHost'

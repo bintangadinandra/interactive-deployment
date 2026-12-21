@@ -563,6 +563,56 @@ try {
         }
         finally { [IO.File]::WriteAllText("$bundle\plan.json", $savedPlan) }
     }
+    Test 'Run Command coordinator is opt-in, keeps host work interactive, and imports receipts on rerun' {
+        $global:RunTransferCalls = New-Object 'System.Collections.Generic.List[int]'
+        $global:RunTransferReady = $false
+        $global:RunTransferFails = $false
+        $stub = @'
+function Sync-RunCommandBundleTransfer {
+    param($Plan, [int]$Checkpoint, $BundleRoot, $Root, $WorkRoot)
+    $global:RunTransferCalls.Add($Checkpoint)
+    if ($global:RunTransferFails) { throw 'Offline VM agent transfer failure' }
+    if ($global:RunTransferReady) {
+        $null = New-TestReceipt $Checkpoint
+        return [pscustomobject]@{ status = 'Received'; bundlePath = 'C:\ProgramData\InteractiveDeployment\Transfers\test\bundle' }
+    }
+    return [pscustomobject]@{ status = 'NotAvailable'; bundlePath = 'C:\ProgramData\InteractiveDeployment\Transfers\test\bundle' }
+}
+'@
+        [IO.File]::WriteAllText("$deployment\shared\RunCommandTransfer.ps1", $stub)
+        foreach ($number in 6, 7) {
+            $global:RunTransferReady = $false
+            & $script -Configuration $configuration -Checkpoint $number -RefreshHostStep -UseRunCommandTransfer
+            $pending = Get-Content "$phase\$number-state.json" -Raw | ConvertFrom-Json
+            Assert ($pending.status -ceq 'AwaitingHost' -and $pending.transfer.method -ceq 'RunCommand') 'Transfer completed host work remotely or lost its pending state.'
+            $global:RunTransferReady = $true
+            & $script -Configuration $configuration -Checkpoint $number -UseRunCommandTransfer
+            Assert ((Get-Content "$phase\$number-state.json" -Raw | ConvertFrom-Json).status -ceq 'Completed') 'Imported receipt was not accepted.'
+        }
+        $lastGood = Get-Content "$bundle\results\7.json" -Raw
+        $global:RunTransferFails = $true
+        Assert-Throws { & $script -Configuration $configuration -Checkpoint 7 -UseRunCommandTransfer } 'VM agent transfer failure'
+        Assert ((Get-Content "$bundle\results\7.json" -Raw) -ceq $lastGood) 'Failed transfer overwrote a good local receipt.'
+        $global:RunTransferFails = $false
+        & $script -Configuration $configuration -Checkpoint 7 -UseRunCommandTransfer
+        $before = $global:RunTransferCalls.Count
+        & $script -Configuration $configuration -Checkpoint 8 -UseRunCommandTransfer
+        Assert ($global:RunTransferCalls.Count -eq $before) 'Windows-only checkpoint eight unnecessarily transferred a bundle.'
+        Assert-Throws { & $script -Configuration $configuration -Checkpoint 9 -UseRunCommandTransfer } 'only to host checkpoints'
+        Assert-Throws { & $script -Configuration $configuration -Checkpoint 6 -UseBlobTransfer -UseRunCommandTransfer } 'not both'
+        $global:PhaseTwoTest.selectedGuests = 'WIN2019-GUEST,WIN2022-GUEST,WIN2025-GUEST-01,RHEL94-GUEST,SQL2019-GUEST'
+        $global:RunTransferReady = $false
+        & $script -Configuration $configuration -Checkpoint 6 -SelectGuests -UseRunCommandTransfer
+        foreach ($number in 6, 7, 8, 10) {
+            if ($number -eq 10) { & $script -Configuration $configuration -Checkpoint 9 }
+            $global:RunTransferReady = $false
+            & $script -Configuration $configuration -Checkpoint $number -UseRunCommandTransfer
+            Assert ((Get-Content "$phase\$number-state.json" -Raw | ConvertFrom-Json).status -ceq 'AwaitingHost') "Checkpoint $number did not wait for interactive host work."
+            $global:RunTransferReady = $true
+            & $script -Configuration $configuration -Checkpoint $number -UseRunCommandTransfer
+            Assert ((Get-Content "$phase\$number-state.json" -Raw | ConvertFrom-Json).status -ceq 'Completed') "Checkpoint $number did not validate the imported receipt."
+        }
+    }
     Test 'Blob coordinator publishes pending work, imports completed receipts and surfaces transfer failures' {
         $global:PhaseTwoTransferCalls = New-Object 'System.Collections.Generic.List[string]'
         $global:PhaseTwoTransferReady = $false

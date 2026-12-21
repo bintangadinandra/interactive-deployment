@@ -10,7 +10,10 @@ onboarding, SQL/RHEL workloads, monitoring and an optional bounded CPU scene.
 Phase two supports the host plus explicitly selected guests, such as Windows
 2022 and 2025 only; SQL and RHEL are optional. See
 [small demos and incremental onboarding](PHASE-TWO.md#small-demos-and-adding-guests-later).
-Optional [authenticated Blob transfers](PHASE-TWO.md#optional-authenticated-blob-transfers)
+Optional [Run Command transfers](PHASE-TWO.md#optional-run-command-transfers)
+copy small bundles and retrieve receipts through the existing Azure VM Agent
+with `-UseRunCommandTransfer`, without storage setup. Manual transfer remains
+the default. Existing [authenticated Blob transfers](PHASE-TWO.md#optional-authenticated-blob-transfers)
 avoid repeated manual bundle/receipt copying after explicit storage/RBAC approval.
 They do not enable notifications or schedule updates.
 Optional checkpoint 11 adds three KQL alert rules and a single email Action

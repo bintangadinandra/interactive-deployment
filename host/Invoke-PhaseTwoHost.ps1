@@ -248,4 +248,5 @@ finally {
     foreach ($credential in $credentials.Values) { $credential.Password.Dispose() }
     Write-Host "Receipt: $receiptPath. Copy only this result file back to your PC bundle\results folder, then rerun the local checkpoint."
     Write-Host "For Blob transfers, instead use your bootstrap Sync-DeploymentBundle.ps1 -Mode Upload -Checkpoint $Checkpoint -PlanPath `"$bundle\plan.json`" -StorageAccount <published account>, then rerun the local checkpoint with -UseBlobTransfer."
+    Write-Host 'For Run Command transfers, leave this receipt in place and rerun the local checkpoint with -UseRunCommandTransfer; no manual copy or Upload is needed.'
 }

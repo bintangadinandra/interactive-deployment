@@ -4,6 +4,7 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'shared\Common.ps1')
 . (Join-Path $root 'shared\PhaseTwo.ps1')
 . (Join-Path $root 'shared\BundleTransfer.ps1')
+. (Join-Path $root 'shared\RunCommandTransfer.ps1')
 $fixture = Join-Path $root ('.bt-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $fixture | Out-Null
 $script:passed = 0
@@ -40,6 +41,8 @@ $script:account = [pscustomobject]@{
 $script:publicContainer = $false
 $script:wrongTenant = $false
 $script:graphFails = $false
+$script:runCommandMode = ''
+$script:runCommandRequests = New-Object 'System.Collections.Generic.List[object]'
 function Assert([bool]$Value, [string]$Message) { if (-not $Value) { throw $Message } }
 function Assert-Throws([scriptblock]$Action, [string]$Pattern) {
     $failure = $null
@@ -73,6 +76,34 @@ function az {
             break
         }
         'deployment group' { $script:deployments++; return '' }
+        'vm run-command' {
+            $sourcePath = (Get-Argument $a '--scripts').Substring(1)
+            $source = [IO.File]::ReadAllText($sourcePath)
+            Assert ([Text.Encoding]::UTF8.GetByteCount($source) -le 60000) 'Run Command script exceeded the upload bound.'
+            $encoded = [regex]::Match($source, "Invoke-HostBundleTransfer -EncodedRequest '([A-Za-z0-9+/=]+)'").Groups[1].Value
+            $request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) | ConvertFrom-Json
+            $script:runCommandRequests.Add($request)
+            if ($script:runCommandMode -eq 'Native') { $global:LASTEXITCODE = 1; return '' }
+            if ($script:runCommandMode -eq 'ChunkFailure' -and $request.operation -eq 'Chunk' -and $request.index -eq 1) {
+                $global:LASTEXITCODE = 1; return ''
+            }
+            $oldProgramData = $env:ProgramData; $oldComputer = $env:COMPUTERNAME
+            $env:ProgramData = Join-Path $fixture 'host-programdata'; $env:COMPUTERNAME = $plan.hostName.ToUpperInvariant()
+            $failed = $false
+            try { $messages = @(& $sourcePath) }
+            catch { $failed = $true; $messages = @($_.Exception.Message) }
+            finally { $env:ProgramData = $oldProgramData; $env:COMPUTERNAME = $oldComputer }
+            $message = $messages -join "`n"
+            if ($script:runCommandMode -eq 'Truncated') { $message = 'truncated output without a marker' }
+            if ($script:runCommandMode -eq 'CorruptReceipt' -and $request.operation -eq 'Read') {
+                $response = $message.Substring('ARCMONITOR_TRANSFER='.Length) | ConvertFrom-Json
+                $bytes = [Convert]::FromBase64String($response.data); $bytes[0] = $bytes[0] -bxor 1
+                $response.data = [Convert]::ToBase64String($bytes)
+                $message = 'ARCMONITOR_TRANSFER=' + ($response | ConvertTo-Json -Compress)
+            }
+            Assert ([Text.Encoding]::UTF8.GetByteCount($message) -le 4096) 'Run Command output exceeded its real 4096-byte limit.'
+            @{ value = @(@{ code = $(if ($failed) { 'ComponentStatus/StdErr/failed' } else { 'ComponentStatus/StdOut/succeeded' }); message = $message }) }; break
+        }
         'rest --method' {
             if ((Get-Argument $a '--url') -eq 'https://graph.microsoft.com/v1.0/me') {
                 Assert ((Get-Argument $a '--method') -eq 'get' -and
@@ -425,6 +456,112 @@ try {
             Write-DeploymentJson (Join-Path $script:hostBundle 'results\6.json') (New-TestReceipt)
         }
     }
+    $runWork = Join-Path $fixture 'run-command'
+    Test 'Run Command resumes interrupted chunk uploads and installs only allowlisted bytes without executing them' {
+        $source = Join-Path $bundle 'host\PhaseTwoWindows.ps1'
+        $random = New-Object byte[] 90000
+        (New-Object Random(42)).NextBytes($random)
+        [IO.File]::WriteAllBytes($source, $random)
+        $script:runCommandMode = 'ChunkFailure'
+        try { Assert-Throws { Sync-RunCommandBundleTransfer $plan 6 $bundle $root $runWork } 'Azure CLI failed' }
+        finally { $script:runCommandMode = '' }
+        $partial = Get-Content (Join-Path $runWork '6-run-command.json') -Raw | ConvertFrom-Json
+        Assert (-not $partial.ready -and $partial.request.chunks -gt 1) 'Interrupted upload was accepted or not chunked.'
+        $script:runTransfer = Sync-RunCommandBundleTransfer $plan 6 $bundle $root $runWork
+        $ready = Get-Content (Join-Path $runWork '6-run-command.json') -Raw | ConvertFrom-Json
+        Assert ($ready.ready -and $ready.request.transferId -ceq $partial.request.transferId) 'Retry did not resume the pinned upload.'
+        Assert ($script:runTransfer.status -ceq 'NotAvailable') 'Installing files was mistaken for completed host work.'
+        Assert ((Get-BundleTransferHash (Join-Path $script:runTransfer.bundlePath 'host\PhaseTwoWindows.ps1')) -ceq (Get-BundleTransferHash $source)) 'Uploaded source bytes changed.'
+        Assert (-not (Test-Path (Join-Path $script:runTransfer.bundlePath 'credentials.json'))) 'Credential file was transferred.'
+        Assert (-not (Test-Path (Join-Path $script:runTransfer.bundlePath 'results\6.json'))) 'Current receipt was published with code.'
+        $before = $script:runCommandRequests.Count
+        $again = Sync-RunCommandBundleTransfer $plan 6 $bundle $root $runWork
+        Assert ($again.status -ceq 'NotAvailable' -and $again.bundlePath -ceq $script:runTransfer.bundlePath) 'Waiting created a new host folder.'
+        Assert (($script:runCommandRequests | Select-Object -Skip $before).operation -ceq 'Describe') 'Waiting unnecessarily uploaded the bundle again.'
+    }
+    Test 'Run Command retrieves a receipt larger than the output limit in verified chunks' {
+        $receipt = New-TestReceipt
+        $receipt | Add-Member details ('nonsecret diagnostic text ' * 500)
+        Write-DeploymentJson (Join-Path $script:runTransfer.bundlePath 'results\6.json') $receipt
+        $before = $script:runCommandRequests.Count
+        $received = Sync-RunCommandBundleTransfer $plan 6 $bundle $root $runWork
+        Assert ($received.status -ceq 'Received') 'Completed receipt not imported.'
+        Assert ((Get-BundleTransferHash (Join-Path $bundle 'results\6.json')) -ceq
+            (Get-BundleTransferHash (Join-Path $script:runTransfer.bundlePath 'results\6.json'))) 'Receipt bytes changed.'
+        Assert (@($script:runCommandRequests | Select-Object -Skip $before | Where-Object operation -ceq 'Read').Count -gt 2) 'Large receipt was not chunked.'
+    }
+    Test 'Run Command errors and invalid receipts preserve the last good local result' {
+        $destination = Join-Path $bundle 'results\6.json'
+        $remote = Join-Path $script:runTransfer.bundlePath 'results\6.json'
+        $lastGood = Get-BundleTransferHash $destination
+        foreach ($kind in 'selection', 'request', 'machines', 'stale', 'failed', 'partial', 'json') {
+            $receipt = New-TestReceipt
+            switch ($kind) {
+                selection { $receipt.selectionRevision = 'd' * 32 }
+                request { $receipt.requestId = 'd' * 32 }
+                machines { $receipt.machines = @('vm-demo') }
+                stale { $receipt.completedUtc = [datetime]::UtcNow.AddDays(-2).ToString('o') }
+                failed { $receipt.status = 'Failed' }
+                partial { $receipt.status = 'AwaitingWorkloads' }
+            }
+            Write-DeploymentJson $remote $receipt
+            if ($kind -eq 'json') { [IO.File]::WriteAllText($remote, '{invalid json') }
+            Assert-Throws { Sync-RunCommandBundleTransfer $plan 6 $bundle $root $runWork } 'differs|stale|not Completed|Invalid|primitive'
+            Assert ((Get-BundleTransferHash $destination) -ceq $lastGood) "Invalid $kind receipt replaced last-good receipt."
+        }
+        Write-DeploymentJson $remote (New-TestReceipt)
+        foreach ($mode in 'Native', 'Truncated', 'CorruptReceipt') {
+            $script:runCommandMode = $mode
+            try { Assert-Throws { Sync-RunCommandBundleTransfer $plan 6 $bundle $root $runWork } 'Azure CLI failed|malformed|hash mismatch' }
+            finally { $script:runCommandMode = '' }
+            Assert ((Get-BundleTransferHash $destination) -ceq $lastGood) "$mode replaced last-good receipt."
+        }
+    }
+    Test 'Run Command carries checkpoint six proof to seven and preserves partial eight progress in place' {
+        $next = $plan | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        $next.requests | Add-Member '7' ('f' * 32)
+        Write-DeploymentJson (Join-Path $bundle 'results\6.json') (New-TestReceipt)
+        Write-DeploymentJson (Join-Path $bundle 'plan.json') $next
+        try {
+            $seven = Sync-RunCommandBundleTransfer $next 7 $bundle $root $runWork
+            $prior = Get-Content (Join-Path $seven.bundlePath 'results\6.json') -Raw | ConvertFrom-Json
+            Assert-BundleTransferReceipt $prior $next 6
+            Assert (-not (Test-Path (Join-Path $seven.bundlePath 'results\8.json'))) 'Unrelated prior result transferred.'
+        }
+        finally { Write-DeploymentJson (Join-Path $bundle 'plan.json') $plan }
+        $eight = Sync-RunCommandBundleTransfer $plan 8 $bundle $root $runWork
+        $partial = New-TestReceipt 8; $partial.status = 'AwaitingWorkloads'
+        Write-DeploymentJson (Join-Path $eight.bundlePath 'results\8.json') $partial
+        Assert-Throws { Sync-RunCommandBundleTransfer $plan 8 $bundle $root $runWork } 'AwaitingWorkloads'
+        $continued = Get-Content (Join-Path $eight.bundlePath 'results\8.json') -Raw | ConvertFrom-Json
+        Assert ([bool]$continued.parts.SQL) 'Partial SQL progress was removed.'
+        Write-DeploymentJson (Join-Path $eight.bundlePath 'results\8.json') (New-TestReceipt 8)
+        Assert ((Sync-RunCommandBundleTransfer $plan 8 $bundle $root $runWork).status -ceq 'Received') 'Retry could not finish workload receipt retrieval.'
+    }
+    Test 'Run Command refresh uses a fresh host folder and rejects corrupt uploads before installation' {
+        $next = $plan | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        $next.requests.'6' = 'd' * 32
+        $next.selectionRevision = 'd' * 32
+        Write-DeploymentJson (Join-Path $bundle 'plan.json') $next
+        try {
+            $fresh = Sync-RunCommandBundleTransfer $next 6 $bundle $root $runWork
+            Assert ($fresh.bundlePath -cne $script:runTransfer.bundlePath) 'New request reused a live host folder.'
+            Assert (Test-Path (Join-Path $script:runTransfer.bundlePath 'results\6.json')) 'Refresh deleted an old host result.'
+            $pin = Get-Content (Join-Path $runWork '6-run-command.json') -Raw | ConvertFrom-Json
+            $pin.request.transferId = [guid]::NewGuid().ToString('N')
+            $pin.request.operation = 'Chunk'; $pin.request.index = 0
+            $packet = New-RunCommandTransferPacket $next 6 $bundle $runWork
+            for ($i = 0; $i -lt $pin.request.chunks; $i++) {
+                $pin.request.index = $i
+                $pin.request.data = $packet.data.Substring($i * 24000, [Math]::Min(24000, $packet.data.Length - $i * 24000))
+                if ($i -eq 0) { $pin.request.data = 'AAAA' + $pin.request.data.Substring(4) }
+                Invoke-RunCommandTransferRequest $next $pin.request $root $runWork | Out-Null
+            }
+            $pin.request.operation = 'Commit'; $pin.request.data = ''
+            Assert-Throws { Invoke-RunCommandTransferRequest $next $pin.request $root $runWork } 'Upload hash mismatch'
+        }
+        finally { Write-DeploymentJson (Join-Path $bundle 'plan.json') $plan }
+    }
     Test 'public entrypoint uses deployment.json and scoped settings/pins end to end' {
         $runner = Join-Path $fixture 'r'
         New-Item -ItemType Directory -Path (Join-Path $runner 'shared') -Force | Out-Null
@@ -478,6 +615,7 @@ try {
     }
     Test 'named staging directories cleaned after success and failure' {
         Assert (@(Get-ChildItem -LiteralPath $work -Directory).Count -eq 0) 'Work staging directory leaked.'
+        Assert (@(Get-ChildItem -LiteralPath $runWork -Directory).Count -eq 0) 'Run Command staging directory leaked.'
         Assert (@(Get-ChildItem -LiteralPath $downloads -Directory | Where-Object Name -like 'transfer-*').Count -eq 0) 'Download staging directory leaked.'
         Assert (@(Get-ChildItem -LiteralPath (Join-Path $bundle 'results') -Filter '*.incoming').Count -eq 0) 'Incoming receipt leaked.'
     }
