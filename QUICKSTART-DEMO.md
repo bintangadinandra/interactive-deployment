@@ -41,7 +41,7 @@ supported production deployment pattern.
 - Use an available supported host size with sufficient family and regional
   quota: `Standard_E8s_v6`, `Standard_E8s_v7` or `Standard_D16s_v6`.
   All have 64 GiB RAM. Choose an E8 host if you intend to run the original
-  optional CPU-contention scene later.
+  optional CPU-contention scene or its CPU-only alternative later.
 - **Preserve your state.** Keep [deployment.json](deployment.json) and the
   checkout's hidden `.local` folder in approved persistent storage, or back
   them up before ending the session. Do not assume a temporary Cloud Shell
@@ -153,6 +153,11 @@ Developer lab, use Microsoft's SQL Server 2019 downloader, choose
 checkpoint 8. Evaluation media are not supported. See the
 [SQL media download and edition instructions](PHASE-TWO.md#08-configure-workloads).
 An already-installed matching SQL engine does not require the ISO again.
+
+**For the CPU-only alternative, build this Windows guest but skip SQL media
+and installation entirely.** Choose `-WorkloadMode CpuOnly` at checkpoint 8
+below; `SQL2019-GUEST` then represents a passive Windows observer, not a
+verified SQL server.
 
 ## 5. Optional: install RHEL
 
@@ -295,6 +300,27 @@ optional **Arc Run Command** probes.
 
 ## 8. Record or install workloads
 
+### CPU-only demo, without SQL installation or RHEL
+
+For contention, select all four Windows guests at checkpoint 6:
+`WIN2019-GUEST,WIN2022-GUEST,WIN2025-GUEST-01,SQL2019-GUEST`.
+Leave RHEL unselected and complete checkpoints 6-7 normally.
+
+**Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 8 -WorkloadMode CpuOnly
+```
+
+This completes locally with workloads explicitly marked `Skipped`. No ISO,
+SQL engine, SQL collectors, RHEL packages or host checkpoint-8 command is needed.
+The mode is saved; normal retries do not need the option again.
+
+Run checkpoint 9 next. It still verifies fresh OS Heartbeat/Perf and host
+scheduling-wait data for the host and all four guests, but does not deploy or
+require SQL/Linux application telemetry. The SQL-named VM is just a Windows
+observer. After monitoring completes, continue to checkpoint 10.
+
 ### Windows-only, without SQL or RHEL
 
 **Cloud Shell:**
@@ -311,7 +337,8 @@ there is no host workload installation for this demo.
 
 ### If SQL or RHEL is selected
 
-Use this branch instead of the Windows-only command above. Ensure the SQL ISO
+Use this branch for **real application installation**, not the CPU-only mode.
+Ensure the SQL ISO
 is on the host for a first SQL installation and RHEL repositories are configured
 when RHEL is selected.
 
@@ -320,6 +347,11 @@ when RHEL is selected.
 ```powershell
 .\Start-Deployment.ps1 -Checkpoint 8 -UseRunCommandTransfer
 ```
+
+If you previously selected CPU-only mode, add `-WorkloadMode Full` to this
+Cloud Shell command to restore real workload installation. A mode change
+invalidates later monitoring/load acceptance: finish checkpoint 8, then rerun 9
+before 10. Existing agents, collectors and Azure resources are not removed.
 
 **Host PowerShell:** use the newly printed folder:
 
@@ -401,14 +433,27 @@ Changing the selection invalidates later local acceptance; it does not rebuild
 matching guests or reinstall matching Arc agents. Do not select only the new
 guest unless you intentionally want to exclude earlier guests from this demo.
 
-To add SQL or RHEL instead, follow the full [workload prerequisites and flow](PHASE-TWO.md#prerequisites-and-boundaries).
+To add real SQL or RHEL workloads instead, follow the full
+[workload prerequisites and flow](PHASE-TWO.md#prerequisites-and-boundaries).
+Use checkpoint 8 `-WorkloadMode Full` if you previously chose CPU-only mode.
 Checkpoint 8 will then require the selected workloads rather than `NotApplicable`.
 
 ## 10. Optional CPU-contention scene
 
-**Skip this for the one/two-guest demo.** The original scene requires all five
-guests, installed SQL/RHEL workloads, verified monitoring and an E8 host with
-eight actual logical processors. A D16 host is not supported for that scene.
+**One or two guests are not enough for this scene.** Both modes require verified
+monitoring and an E8 host with eight actual logical processors. D16 is refused.
+
+- **CPU-only:** build all four Windows guests using checkpoint 4, select
+  `WIN2019-GUEST,WIN2022-GUEST,WIN2025-GUEST-01,SQL2019-GUEST` at checkpoint 6,
+  complete checkpoint 7, choose `-WorkloadMode CpuOnly` at checkpoint 8, then
+  complete checkpoint 9. **No RHEL or SQL ISO/installation is required.**
+- **Full (existing default):** select all five guests and complete actual
+  SQL/RHEL workload installation at checkpoint 8 and monitoring at 9.
+
+In either mode, WIN2019, WIN2022 and WIN2025 run four bounded workers each:
+12 competing guest vCPUs on 8 host processors. `SQL2019-GUEST` receives no
+artificial load. In CPU-only mode it is a passive Windows observer, so this
+demonstrates CPU/scheduling contention, **not SQL query or Linux HTTP latency**.
 
 Once those prerequisites are met, **Cloud Shell:**
 

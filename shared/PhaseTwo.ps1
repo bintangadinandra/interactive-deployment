@@ -16,9 +16,19 @@ function Get-PhaseTwoMachines {
     return @($Plan.hostName) + $known
 }
 
+function Get-PhaseTwoWorkloadMode {
+    param($Plan)
+    if ($null -eq $Plan.workloadMode) { return 'Full' }
+    if ($Plan.workloadMode -isnot [string] -or $Plan.workloadMode -cnotin 'Full', 'CpuOnly') {
+        throw 'Invalid workload mode. Choose Full or CpuOnly at checkpoint 8.'
+    }
+    return $Plan.workloadMode
+}
+
 function Get-PhaseTwoWorkloads {
     param($Plan)
     $machines = @(Get-PhaseTwoMachines $Plan)
+    if ((Get-PhaseTwoWorkloadMode $Plan) -eq 'CpuOnly') { return }
     if ('SQL2019-GUEST' -in $machines) { 'SQL' }
     if ('RHEL94-GUEST' -in $machines) { 'RHEL' }
 }
@@ -33,6 +43,12 @@ function Assert-PhaseTwoSelection {
 function Assert-PhaseTwoCpuParticipants {
     param($Plan)
     $machines = @(Get-PhaseTwoMachines $Plan)
+    if ((Get-PhaseTwoWorkloadMode $Plan) -eq 'CpuOnly') {
+        foreach ($guest in 'WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST') {
+            if ($guest -notin $machines) { throw 'The CPU-only scene requires all three Windows load guests and SQL2019-GUEST as a passive Windows observer. No SQL engine or RHEL is required.' }
+        }
+        return
+    }
     foreach ($guest in 'WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST', 'RHEL94-GUEST') {
         if ($guest -notin $machines) { throw 'The original CPU scene requires all five selected guests, SQL/RHEL workloads and an E8 host. Monitoring smaller demos remains available at checkpoint 9.' }
     }
@@ -154,6 +170,7 @@ function Invoke-PhaseTwoArcProbe {
 
 function Assert-PhaseTwoTelemetryRows {
     param($Rows, $Plan)
+    $workloads = @(Get-PhaseTwoWorkloads $Plan)
     $groupId = "/subscriptions/$($Plan.subscriptionId)/resourcegroups/$($Plan.resourceGroup)".ToLowerInvariant()
     foreach ($machine in (Get-PhaseTwoMachines $Plan)) {
         $id = "$groupId/providers/microsoft.hybridcompute/machines/$($machine.ToLowerInvariant())"
@@ -163,14 +180,15 @@ function Assert-PhaseTwoTelemetryRows {
             }
         }
     }
-    foreach ($item in @(@('HvSqlMemory_CL', 'SQL2019-GUEST'), @('HvLinuxDisk_CL', 'RHEL94-GUEST'))) {
-        if ($item[1] -notin @(Get-PhaseTwoMachines $Plan)) { continue }
+    foreach ($item in @(@('HvSqlMemory_CL', 'SQL2019-GUEST', 'SQL'), @('HvLinuxDisk_CL', 'RHEL94-GUEST', 'RHEL'))) {
+        if ($item[2] -notin $workloads) { continue }
         $id = "$groupId/providers/microsoft.hybridcompute/machines/$($item[1].ToLowerInvariant())"
         if (-not @($Rows | Where-Object { $_.Kind -eq $item[0] -and $_.ResourceId -eq $id }).Count) {
             throw "Fresh $($item[0]) rows missing for $($item[1])."
         }
     }
     foreach ($item in @(@('HyperV', $Plan.hostName), @('SQL', 'SQL2019-GUEST'))) {
+        if ($item[0] -eq 'SQL' -and 'SQL' -notin $workloads) { continue }
         if ($item[1] -notin @(Get-PhaseTwoMachines $Plan)) { continue }
         $id = "$groupId/providers/microsoft.hybridcompute/machines/$($item[1].ToLowerInvariant())"
         if (-not @($Rows | Where-Object { $_.Kind -eq $item[0] -and $_.ResourceId -eq $id }).Count) {

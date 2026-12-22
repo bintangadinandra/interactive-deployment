@@ -7,6 +7,7 @@ param(
     [switch]$SelectGuests,
     [switch]$UseBlobTransfer,
     [switch]$UseRunCommandTransfer,
+    [ValidateSet('Full', 'CpuOnly')][string]$WorkloadMode,
     [ValidateSet('malaysiawest', 'southeastasia')][string]$SqlArcRegion,
     [ValidateSet('WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST')]
     [string]$GuestName
@@ -15,6 +16,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($SkipArcProbe -and $Checkpoint -ne 7) { throw '-SkipArcProbe is supported only for checkpoint 7.' }
 if ($SelectGuests -and $Checkpoint -ne 6) { throw '-SelectGuests is supported only for checkpoint 6.' }
+if ($WorkloadMode -and $Checkpoint -ne 8) { throw '-WorkloadMode is supported only for checkpoint 8.' }
 if ($UseBlobTransfer -and $Checkpoint -notin 6, 7, 8, 10) { throw '-UseBlobTransfer applies only to host checkpoints 6, 7, 8 and 10.' }
 if ($UseRunCommandTransfer -and $Checkpoint -notin 6, 7, 8, 10) { throw '-UseRunCommandTransfer applies only to host checkpoints 6, 7, 8 and 10.' }
 if ($UseBlobTransfer -and $UseRunCommandTransfer) { throw 'Choose either -UseBlobTransfer or -UseRunCommandTransfer, not both.' }
@@ -67,6 +69,7 @@ elseif ($Checkpoint -ge 6) {
     if ($SelectGuests) { $phaseTwoArguments.SelectGuests = $true }
     if ($UseBlobTransfer) { $phaseTwoArguments.UseBlobTransfer = $true }
     if ($UseRunCommandTransfer) { $phaseTwoArguments.UseRunCommandTransfer = $true }
+    if ($WorkloadMode) { $phaseTwoArguments.WorkloadMode = $WorkloadMode }
     & "$PSScriptRoot\checkpoints\06-10-PhaseTwo.ps1" @phaseTwoArguments
 }
 elseif ($Checkpoint -eq 4) {

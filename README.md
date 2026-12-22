@@ -348,6 +348,12 @@ victim, not additional load generators. On D16 the same 12 busy vCPUs do not
 oversubscribe the 16-vCPU host; the script warns but never resizes it.
 Provisioning these guests does not start any CPU load scene.
 
+For contention without SQL/RHEL installation, keep the four Windows guests,
+leave RHEL unselected, and choose `-WorkloadMode CpuOnly` at checkpoint 8.
+SQL2019-GUEST is then a passive Windows observer; no SQL ISO or engine is
+required. Complete monitoring at checkpoint 9 before running 10. The original
+full-workload path remains the default. See the [CPU-only quickstart](QUICKSTART-DEMO.md#10-optional-cpu-contention-scene).
+
 1. Review the summary and Microsoft evaluation terms, then type **`BUILD`**.
    This authorizes downloading the official evaluation ISO and unattended
    acceptance of its license terms for your authorized lab use. The evaluation

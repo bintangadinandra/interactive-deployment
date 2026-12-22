@@ -40,9 +40,10 @@ function Assert-BundleTransferPlan {
         }
     }
     Get-PhaseTwoMachines $Plan | Out-Null
+    Get-PhaseTwoWorkloadMode $Plan | Out-Null
     $allowed = @('bundleId', 'subscriptionId', 'resourceGroup', 'region', 'resourcePrefix', 'hostVmSize',
         'tenantId', 'hostName', 'sqlArcRegion', 'requests', 'arcVerifiedUtc', 'monitoringVerifiedUtc',
-        'selectionRevision', 'guests', 'arcRunCommandVerification')
+        'selectionRevision', 'guests', 'arcRunCommandVerification', 'workloadMode')
     foreach ($property in $Plan.PSObject.Properties) {
         if ($property.Name -cnotin $allowed) { throw "Plan has non-allowlisted field '$($property.Name)'; no upload performed." }
     }

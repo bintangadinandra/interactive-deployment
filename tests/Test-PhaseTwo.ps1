@@ -65,6 +65,8 @@ function Get-TestRows($Plan) {
     }
     foreach ($pair in @(@('HyperV', 'vm-demo'), @('SQL', 'SQL2019-GUEST'), @('HvSqlMemory_CL', 'SQL2019-GUEST'), @('HvLinuxDisk_CL', 'RHEL94-GUEST'))) {
         if ($pair[1] -notin @(Get-PhaseTwoMachines $Plan)) { continue }
+        if ($pair[0] -in 'SQL', 'HvSqlMemory_CL' -and 'SQL' -notin @(Get-PhaseTwoWorkloads $Plan)) { continue }
+        if ($pair[0] -eq 'HvLinuxDisk_CL' -and 'RHEL' -notin @(Get-PhaseTwoWorkloads $Plan)) { continue }
         @{ Kind = $pair[0]; ResourceId = "$groupId/providers/Microsoft.HybridCompute/machines/$($pair[1])".ToLowerInvariant() }
     }
 }
@@ -110,9 +112,9 @@ function az {
                 $body = Get-Content ($a[[Array]::IndexOf($a, '--body') + 1].Substring(1)) -Raw | ConvertFrom-Json
                 Assert ($body.query -match 'ago\(10m\)') 'REST query lost telemetry freshness criteria.'
                 $queryPlan = Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json
-                $queryMachines = @(Get-PhaseTwoMachines $queryPlan)
-                Assert (($body.query -match 'HvLinuxDisk_CL') -eq ('RHEL94-GUEST' -in $queryMachines)) 'Linux table query does not match the selected workloads.'
-                Assert (($body.query -match 'HvSqlMemory_CL') -eq ('SQL2019-GUEST' -in $queryMachines)) 'SQL table query does not match the selected workloads.'
+                $queryWorkloads = @(Get-PhaseTwoWorkloads $queryPlan)
+                Assert (($body.query -match 'HvLinuxDisk_CL') -eq ('RHEL' -in $queryWorkloads)) 'Linux table query does not match the selected workloads.'
+                Assert (($body.query -match 'HvSqlMemory_CL') -eq ('SQL' -in $queryWorkloads)) 'SQL table query does not match the selected workloads.'
                 if ($global:PhaseTwoTest.queryFails) { $global:LASTEXITCODE = 1; return '' }
                 if ($global:PhaseTwoTest.queryMode -eq 'PartialError') {
                     @{ error = @{ code = 'PartialError'; message = 'Incomplete results' } }; break
@@ -369,6 +371,12 @@ try {
         $null = New-TestReceipt 8
         & $script -Configuration $configuration -Checkpoint 8
     }
+    Test 'CPU-only mode rejects a RHEL selection without changing the saved workload mode' {
+        $before = Get-Content "$bundle\plan.json" -Raw
+        Assert-Throws { & $script -Configuration $configuration -Checkpoint 8 -WorkloadMode CpuOnly } 'Windows guests only'
+        Assert ((Get-Content "$bundle\plan.json" -Raw) -ceq $before) 'Rejected mode change modified the plan.'
+        & $script -Configuration $configuration -Checkpoint 8
+    }
     Test 'All six machines and both custom tables are required, not just Heartbeat' {
         $rows = @(Get-TestRows $plan)
         Assert-PhaseTwoTelemetryRows $rows $plan
@@ -562,6 +570,64 @@ try {
             }
         }
         finally { [IO.File]::WriteAllText("$bundle\plan.json", $savedPlan) }
+    }
+    Test 'CPU-only mode skips applications but monitors all four Windows guests and enables the bounded scene' {
+        $savedPlan = Get-Content "$bundle\plan.json" -Raw
+        $savedSelection = $global:PhaseTwoTest.selectedGuests
+        try {
+            $global:PhaseTwoTest.selectedGuests = 'WIN2019-GUEST,WIN2022-GUEST,WIN2025-GUEST-01,SQL2019-GUEST'
+            & $script -Configuration $configuration -Checkpoint 6 -SelectGuests
+            $null = New-TestReceipt 6
+            & $script -Configuration $configuration -Checkpoint 6
+            & $script -Configuration $configuration -Checkpoint 7
+            $null = New-TestReceipt 7
+            & $script -Configuration $configuration -Checkpoint 7 -SkipArcProbe
+            & $script -Configuration $configuration -Checkpoint 8 -WorkloadMode CpuOnly
+            $cpuPlan = Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json
+            $skipped = Get-Content "$phase\8-state.json" -Raw | ConvertFrom-Json
+            Assert ($skipped.status -eq 'Completed' -and $skipped.workloads -eq 'Skipped') 'CPU-only mode claimed installed workloads or required a host installation.'
+            Assert ($cpuPlan.workloadMode -eq 'CpuOnly' -and @(Get-PhaseTwoWorkloads $cpuPlan).Count -eq 0) 'Application workloads were not disabled.'
+            & $script -Configuration $configuration -Checkpoint 8
+            Assert ((Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json).requests.'8' -eq $cpuPlan.requests.'8') 'Retry changed the saved mode or request.'
+            $before = $global:PhaseTwoTest.calls.Count
+            & $script -Configuration $configuration -Checkpoint 9
+            $calls = @($global:PhaseTwoTest.calls | Select-Object -Skip $before)
+            Assert (@($calls | Where-Object { $_ -like 'connectedmachine extension list*' }).Count -eq 5) 'The host and four Windows guests must all be monitored.'
+            Assert (@($calls | Where-Object { $_ -match 'rest --method put.*(/tables/|dcr-linux-guests|dcr-sql-servers)' }).Count -eq 0) 'CPU-only monitoring deployed application-specific resources.'
+            $query = (Get-Content "$phase\monitoring-query.json" -Raw | ConvertFrom-Json).query
+            Assert ($query -notmatch 'HvSqlMemory_CL|HvLinuxDisk_CL|SQLServer:') 'CPU-only monitoring still queries application telemetry.'
+            Assert ($global:PhaseTwoTest.workbook.items.Count -eq 3) 'CPU-only workbook must contain only OS CPU and host scheduling panels.'
+            $rows = @(Get-TestRows $cpuPlan)
+            Assert-PhaseTwoTelemetryRows $rows $cpuPlan
+            Assert-Throws { Assert-PhaseTwoTelemetryRows @($rows | Where-Object ResourceId -notlike '*/SQL2019-GUEST') $cpuPlan } 'SQL2019-GUEST'
+            Assert-Throws { Assert-PhaseTwoTelemetryRows @($rows | Where-Object Kind -ne 'HyperV') $cpuPlan } 'HyperV'
+            & $script -Configuration $configuration -Checkpoint 10
+            Assert ((Get-Content "$phase\10-state.json" -Raw | ConvertFrom-Json).status -eq 'AwaitingHost') 'CPU scene auto-ran or still required RHEL.'
+            $null = New-TestReceipt 10
+            & $script -Configuration $configuration -Checkpoint 10
+            Assert ((Get-Content "$phase\10-state.json" -Raw | ConvertFrom-Json).status -eq 'Completed') 'Bounded CPU-only receipt was rejected.'
+            foreach ($missing in 'SQL2019-GUEST', 'WIN2019-GUEST') {
+                $incomplete = $cpuPlan | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+                $incomplete.guests = @($incomplete.guests | Where-Object { $_ -ne $missing })
+                Assert-Throws { Assert-PhaseTwoCpuParticipants $incomplete } 'CPU-only scene requires'
+            }
+            & $script -Configuration $configuration -Checkpoint 8 -WorkloadMode Full
+            $fullPlan = Get-Content "$bundle\plan.json" -Raw | ConvertFrom-Json
+            Assert ($fullPlan.workloadMode -eq 'Full' -and $fullPlan.requests.'8' -ne $cpuPlan.requests.'8') 'Returning to Full reused the skipped workload request.'
+            Assert (-not $fullPlan.monitoringVerifiedUtc -and -not $fullPlan.requests.'10') 'Mode change retained old monitoring/load acceptance.'
+            Assert ((Get-Content "$phase\9-state.json" -Raw | ConvertFrom-Json).status -eq 'NeedsReverification') 'Mode change did not invalidate monitoring.'
+            Assert ((Get-Content "$phase\10-state.json" -Raw | ConvertFrom-Json).status -eq 'NeedsReverification') 'Mode change did not invalidate the CPU scene.'
+            Assert ((Get-Content "$phase\8-state.json" -Raw | ConvertFrom-Json).status -eq 'AwaitingHost') 'Full mode no longer requires real SQL workload installation.'
+            Assert-Throws { Assert-PhaseTwoCpuParticipants $fullPlan } 'original CPU scene requires'
+        }
+        finally {
+            [IO.File]::WriteAllText("$bundle\plan.json", $savedPlan)
+            $global:PhaseTwoTest.selectedGuests = $savedSelection
+        }
+    }
+    Test 'Workload mode is restricted to checkpoint eight in both entry points' {
+        Assert-Throws { & $script -Configuration $configuration -Checkpoint 7 -WorkloadMode CpuOnly } 'only for checkpoint 8'
+        Assert-Throws { & "$root\Start-Deployment.ps1" -Checkpoint 9 -WorkloadMode CpuOnly } 'only for checkpoint 8'
     }
     Test 'Run Command coordinator is opt-in, keeps host work interactive, and imports receipts on rerun' {
         $global:RunTransferCalls = New-Object 'System.Collections.Generic.List[int]'

@@ -140,6 +140,7 @@ $fixture = Join-Path ([IO.Path]::GetTempPath()) ('hv-phase-two-host-' + [guid]::
 New-Item -ItemType Directory -Path "$fixture\assets" -Force | Out-Null
 Copy-Item -LiteralPath "$root\host\PhaseTwoSql.ps1" -Destination $fixture
 Copy-Item -LiteralPath "$root\assets\guest-sql.ps1" -Destination "$fixture\assets"
+Copy-Item -LiteralPath "$root\assets\Start-LabCpuScene.ps1" -Destination "$fixture\assets"
 $originalName = $env:COMPUTERNAME
 try {
     $testMachineName = [Net.Dns]::GetHostName()
@@ -318,6 +319,86 @@ try {
         Assert-Throws { & $installer -MediaPath $fixture } 'Expected SQL Server 2019 EnterpriseCore'
         Assert ($global:PhaseTwoHostTest.sqlSetups -eq $before) 'Existing engine was reinstalled.'
         $global:PhaseTwoHostTest.sqlInstalled = $false
+    }
+    Test 'CPU-only host scene keeps a Windows observer and preserves Full service checks and bounded cleanup' {
+        & {
+            $switch = $ast.Find({
+                param($node)
+                $node -is [Management.Automation.Language.SwitchStatementAst] -and $node.Condition.Extent.Text -eq '$Checkpoint'
+            }, $true)
+            $clause = $switch.Clauses | Where-Object { $_.Item1.Extent.Text -eq '10' }
+            $scene = [scriptblock]::Create("param(`$PSScriptRoot)`n" + (($clause.Item2.Statements | ForEach-Object { $_.Extent.Text }) -join "`n"))
+            $Seconds = 30
+            $logical = 8
+            $global:PhaseTwoHostTest.observerChecks = 0
+            $global:PhaseTwoHostTest.observerFails = $false
+            $global:PhaseTwoHostTest.serviceChecks = 0
+            $global:PhaseTwoHostTest.linuxChecks = 0
+            $global:PhaseTwoHostTest.sessionsClosed = 0
+            function Read-Host { param($Prompt); return 'LOAD' }
+            function Get-CimInstance { param($ClassName); return @{ NumberOfLogicalProcessors = $logical } }
+            function Get-PhaseTwoCredential { param($Machine); Get-Credential -UserName labadmin }
+            function New-PSSession {
+                param($VMName, $Credential)
+                Assert ($VMName -eq 'SQL2019-GUEST') 'Wrong passive observer.'
+                return @{ observer = $true }
+            }
+            function Remove-PSSession { param($Session); $global:PhaseTwoHostTest.sessionsClosed++ }
+            function Invoke-LinuxAction { param($Action); $global:PhaseTwoHostTest.linuxChecks++ }
+            function Get-Service { param($Name); $global:PhaseTwoHostTest.serviceChecks++; return @{ Status = 'Running' } }
+            function Invoke-Command {
+                param($VMName, $Credential, [object[]]$ArgumentList, [scriptblock]$ScriptBlock, $Session)
+                if ($Session) {
+                    $global:PhaseTwoHostTest.observerChecks++
+                    if ($global:PhaseTwoHostTest.observerFails -and $global:PhaseTwoHostTest.observerChecks -eq 2) { throw 'Observer became unreachable.' }
+                    $name = $env:COMPUTERNAME
+                    try { $env:COMPUTERNAME = 'SQL2019-GUEST'; & $ScriptBlock @ArgumentList }
+                    finally { $env:COMPUTERNAME = $name }
+                }
+                else {
+                    Assert ($VMName -in 'WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01') 'CPU scene loaded the observer or Linux.'
+                    & $ScriptBlock @ArgumentList
+                }
+            }
+            $env:COMPUTERNAME = 'vm-demo'
+            try {
+                foreach ($mode in 'CpuOnly', 'Full') {
+                    $plan = [pscustomobject]@{
+                        hostName = 'vm-demo'; hostVmSize = 'Standard_E8s_v6'; workloadMode = $mode
+                        monitoringVerifiedUtc = [datetime]::UtcNow.ToString('o'); selectionRevision = ('a' * 32)
+                        guests = @('WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST')
+                    }
+                    if ($mode -eq 'Full') { $plan.guests += 'RHEL94-GUEST' }
+                    $receipt = @{}
+                    $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+                    & $scene -PSScriptRoot $fixture
+                    Assert ($receipt.seconds -eq 30 -and $receipt.startedUtc -and $receipt.workloadMode -eq $mode) 'Scene lost its mode or bounded observation window.'
+                    Assert ($global:PhaseTwoHostTest.started -eq 12 -and $global:PhaseTwoHostTest.stopped.Count -eq 12) 'Wrong bounded worker/cleanup count.'
+                    Assert ($global:PhaseTwoHostTest.observerChecks -eq 2) 'Passive observer was not checked before and after the load.'
+                    if ($mode -eq 'CpuOnly') {
+                        Assert ($global:PhaseTwoHostTest.serviceChecks -eq 0 -and $global:PhaseTwoHostTest.linuxChecks -eq 0) 'CPU-only path still requires SQL or RHEL applications.'
+                    }
+                    else {
+                        Assert ($global:PhaseTwoHostTest.serviceChecks -eq 2 -and $global:PhaseTwoHostTest.linuxChecks -eq 2) 'Full scene skipped SQL/RHEL health checks.'
+                    }
+                    $global:PhaseTwoHostTest.observerChecks = 0
+                }
+                $plan.workloadMode = 'CpuOnly'
+                $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+                $plan.hostVmSize = 'Standard_D16s_v6'
+                Assert-Throws { & $scene -PSScriptRoot $fixture } 'eight logical processors'
+                $plan.hostVmSize = 'Standard_E8s_v6'; $logical = 16
+                Assert-Throws { & $scene -PSScriptRoot $fixture } 'eight logical processors'
+                Assert ($global:PhaseTwoHostTest.started -eq 0) 'Unsupported host started workers.'
+                $logical = 8; $global:PhaseTwoHostTest.observerFails = $true
+                Assert-Throws { & $scene -PSScriptRoot $fixture } 'Observer became unreachable'
+                Assert ($global:PhaseTwoHostTest.stopped.Count -eq 12 -and $global:PhaseTwoHostTest.sessionsClosed -eq 3) 'Observer failure bypassed bounded cleanup or session disposal.'
+            }
+            finally {
+                $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+                $global:PhaseTwoHostTest.observerFails = $false
+            }
+        }
     }
     $env:COMPUTERNAME = 'vm-demo'
     $cpu = Join-Path $root 'assets\Start-LabCpuScene.ps1'

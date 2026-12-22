@@ -47,5 +47,5 @@ try{
     foreach($credential in $credentials.Values){$credential.Password.Dispose()}
     $credentials=$null
     if($cleanupErrors.Count){throw "CPU worker cleanup could not be verified. Workers self-expire after their bounded duration. $($cleanupErrors -join '; ')"}
-    Write-Output 'Only recorded bounded CPU worker PIDs cleaned up; SQL remains running.'
+    Write-Output 'Only recorded bounded CPU worker PIDs cleaned up; the SQL guest was not loaded.'
 }

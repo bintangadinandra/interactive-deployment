@@ -402,6 +402,34 @@ group, not Windows failover clustering).
 
 ## 08: configure workloads
 
+### Optional CPU-only mode (no SQL/RHEL installation)
+
+To demonstrate contention without SQL or RHEL media, build/select all four
+Windows guests at checkpoint 06, including `SQL2019-GUEST`, and complete 06-07.
+Leave RHEL unselected. Run on the operator PC/Cloud Shell:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 8 -WorkloadMode CpuOnly
+```
+
+This explicitly records application workloads as `Skipped` and completes
+locally: no host workload command, SQL ISO, SQL engine, SQL collectors or RHEL
+installation is required. The SQL-named VM remains a real Windows participant,
+not a verified SQL server. Checkpoint 09 still requires fresh OS telemetry for
+every selected machine and Hyper-V scheduling counters, but omits SQL DCRs,
+application tables, workload panels and application-stream acceptance.
+
+`-WorkloadMode` applies only at checkpoint 08; the choice persists in the plan
+and transferred bundles. Plans without a mode retain existing `Full` behavior.
+To restore actual workload installation, run checkpoint 08 with
+`-WorkloadMode Full` and complete its host step. Changing modes creates a fresh
+checkpoint-08 request and invalidates later monitoring/load and alert acceptance.
+Rerun checkpoint 09 before 10, and reconcile checkpoint 11 if configured.
+Existing agents, application installations, DCR associations, tables and alerts
+are not deleted or disabled and may continue incurring charges.
+
+### Full workload installation (default)
+
 On the host, `WORKLOADS` approves SQL disks, installation/license terms and
 collectors, plus RHEL packages/services. SQL data/log VHDXs are dynamic 64/32 GiB
 on the existing host disk. Only unambiguous blank disks are initialized;
@@ -557,16 +585,21 @@ Prepare locally, copy the refreshed bundle, then run on the host:
 Monitoring must have been verified by checkpoint 09 in the copied bundle;
 that verification no longer expires after 30 minutes. It is not a live health
 check: inspect recent telemetry before a demonstration and rerun checkpoint 09
-if collection appears broken. The scene requires the
-full five-guest selection, both installed workloads, E8 configuration and eight
-actual host logical processors. Smaller demos can stop at checkpoint 09;
+if collection appears broken. The scene requires E8 configuration and eight actual host logical processors.
+In default `Full` mode it requires the full five-guest selection and both installed
+workloads. In `CpuOnly` mode, selected at checkpoint 08, it instead requires
+`WIN2019-GUEST`, `WIN2022-GUEST`, `WIN2025-GUEST-01` and `SQL2019-GUEST`, with no
+RHEL or SQL engine/media. SQL2019-GUEST is checked as a reachable passive Windows
+observer before and after the load, not as a running SQL service.
+Smaller demos can stop at checkpoint 09;
 checkpoint 10 reports its missing prerequisites. D16 is refused:
 12 busy guest vCPUs do not oversubscribe 16 host vCPUs; there is no automatic
 resize or more aggressive load.
 
 `LOAD` approves 30-900 seconds of four bounded workers on each of the three
-Windows neighbours. SQL stays running; RHEL nginx and observers are checked
-before and after. Only recorded worker PIDs with matching creation times are
+Windows neighbours. In Full mode, SQL stays running and RHEL nginx/observers
+are checked before and after; CPU-only mode makes no application-health or
+SQL-query/Linux-HTTP-latency claim. Only recorded worker PIDs with matching creation times are
 cleaned up. Each worker also self-expires if the console is interrupted.
 Cleanup errors are reported, not converted into success.
 

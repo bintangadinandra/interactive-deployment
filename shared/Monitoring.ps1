@@ -39,6 +39,7 @@ function Invoke-PhaseTwoMonitoring {
     Assert-PhaseTwoOwnedResource $workspace $Plan
     if ($workspace.id -ne $workspaceId -or $workspace.location -ne $Plan.region) { throw 'Unexpected monitoring workspace identity or region.' }
     $machines = @(Get-PhaseTwoMachines $Plan)
+    $workloads = @(Get-PhaseTwoWorkloads $Plan)
     Write-Host "Monitoring preflight: checking $($machines.Count) selected Arc machine registrations..."
     $cloud = Invoke-DeploymentAz $sub @('connectedmachine', 'list', '-g', $Plan.resourceGroup, '-o', 'json') | ConvertFrom-Json
     foreach ($machine in (Get-PhaseTwoMachines $Plan)) {
@@ -55,6 +56,7 @@ function Invoke-PhaseTwoMonitoring {
         'dcr-linux-guests' = @('RHEL94-GUEST')
         'dcr-sql-servers' = @('SQL2019-GUEST')
     }
+    if ('SQL' -notin $workloads) { $mapping.Remove('dcr-sql-servers') }
     foreach ($name in @($mapping.Keys)) {
         $mapping[$name] = @($mapping[$name] | Where-Object { $_ -in $machines })
         if ($mapping[$name].Count -eq 0) { $mapping.Remove($name) }
@@ -120,8 +122,8 @@ function Invoke-PhaseTwoMonitoring {
         $body = Get-Content $schema.FullName -Raw | ConvertFrom-Json
         $name = $body.properties.schema.name
         if ($name -notin 'HvSqlMemory_CL', 'HvLinuxDisk_CL') { throw "Unexpected table schema: $name." }
-        if ($name -eq 'HvSqlMemory_CL' -and 'SQL2019-GUEST' -notin $machines) { continue }
-        if ($name -eq 'HvLinuxDisk_CL' -and 'RHEL94-GUEST' -notin $machines) { continue }
+        if ($name -eq 'HvSqlMemory_CL' -and 'SQL' -notin $workloads) { continue }
+        if ($name -eq 'HvLinuxDisk_CL' -and 'RHEL' -notin $workloads) { continue }
         Write-Host "[$name] Applying custom table schema..."
         Put-MonitoringResource "$workspaceId/tables/$name" '2022-10-01' $body
         Wait-PhaseTwoProvisioning $sub "$workspaceId/tables/$name" '2022-10-01'
@@ -166,8 +168,8 @@ function Invoke-PhaseTwoMonitoring {
         @('SQL memory', "HvSqlMemory_CL | where TimeGenerated > ago(30m) $scopeFilter | project TimeGenerated,Computer,TotalMemoryMB,MaxMemoryMB,OsAvailableMB"),
         @('Linux disk latency', "HvLinuxDisk_CL | where TimeGenerated > ago(30m) $scopeFilter | project TimeGenerated,Computer,Device,ReadAwaitMs,WriteAwaitMs")
     )) {
-        if ($panel[0] -eq 'SQL memory' -and 'SQL2019-GUEST' -notin $machines) { continue }
-        if ($panel[0] -eq 'Linux disk latency' -and 'RHEL94-GUEST' -notin $machines) { continue }
+        if ($panel[0] -eq 'SQL memory' -and 'SQL' -notin $workloads) { continue }
+        if ($panel[0] -eq 'Linux disk latency' -and 'RHEL' -notin $workloads) { continue }
         $items += @{ type = 3; content = @{ version = 'KqlItem/1.0'; title = $panel[0]; query = $panel[1]; queryType = 0; resourceType = 'microsoft.operationalinsights/workspaces'; crossComponentResources = @($workspaceId); visualization = 'timechart'; chartSettings = @{ showLegend = $true; showMetrics = $false }; size = 0 } }
     }
     $serialized = @{ version = 'Notebook/1.0'; items = $items; isLocked = $false } | ConvertTo-Json -Depth 30 -Compress
@@ -182,10 +184,10 @@ union
 (Perf | where TimeGenerated > ago(10m) $scopeFilter | project Kind='Perf',ResourceId=tolower(_ResourceId)),
 (Perf | where TimeGenerated > ago(10m) $scopeFilter | where CounterName == 'CPU Wait Time Per Dispatch' | project Kind='HyperV',ResourceId=tolower(_ResourceId))
 "@
-    if ('SQL2019-GUEST' -in $machines) {
+    if ('SQL' -in $workloads) {
         $query += ",`n(Perf | where TimeGenerated > ago(10m) $scopeFilter | where ObjectName startswith 'SQLServer:' | project Kind='SQL',ResourceId=tolower(_ResourceId)),`n(HvSqlMemory_CL | where TimeGenerated > ago(10m) $scopeFilter | project Kind='HvSqlMemory_CL',ResourceId=tolower(_ResourceId))"
     }
-    if ('RHEL94-GUEST' -in $machines) {
+    if ('RHEL' -in $workloads) {
         $query += ",`n(HvLinuxDisk_CL | where TimeGenerated > ago(10m) $scopeFilter | project Kind='HvLinuxDisk_CL',ResourceId=tolower(_ResourceId))"
     }
     $query += "`n| summarize by Kind,ResourceId"

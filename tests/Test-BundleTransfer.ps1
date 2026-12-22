@@ -224,6 +224,17 @@ try {
         try { Assert-Throws { Publish-BundleTransfer $plan 6 $bundle $accountName $work } 'Immutable published blob differs' }
         finally { $script:blobs[$key] = $original }
     }
+    Test 'workload mode survives transfer validation without allowing unknown modes' {
+        $candidate = $plan | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        foreach ($mode in 'Full', 'CpuOnly') {
+            $candidate | Add-Member -NotePropertyName workloadMode -NotePropertyValue $mode -Force
+            Assert-BundleTransferPlan $candidate 6
+            $snapshot = $candidate | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+            Assert ((Get-PhaseTwoWorkloadMode $snapshot) -eq $mode) 'Transfer plan lost the workload mode.'
+        }
+        $candidate.workloadMode = 'Unknown'
+        Assert-Throws { Assert-BundleTransferPlan $candidate 6 } 'Invalid workload mode'
+    }
     Test 'unexpected plan fields cannot leak in publications' {
         $bad = $plan | ConvertTo-Json -Depth 20 | ConvertFrom-Json
         $bad | Add-Member password 'secret'

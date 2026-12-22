@@ -7,11 +7,13 @@ param(
     [switch]$SelectGuests,
     [switch]$UseBlobTransfer,
     [switch]$UseRunCommandTransfer,
+    [ValidateSet('Full', 'CpuOnly')][string]$WorkloadMode,
     [ValidateSet('malaysiawest', 'southeastasia')][string]$SqlArcRegion
 )
 $ErrorActionPreference = 'Stop'
 if ($SkipArcProbe -and $Checkpoint -ne 7) { throw '-SkipArcProbe is supported only for checkpoint 7.' }
 if ($SelectGuests -and $Checkpoint -ne 6) { throw '-SelectGuests is supported only for checkpoint 6.' }
+if ($WorkloadMode -and $Checkpoint -ne 8) { throw '-WorkloadMode is supported only for checkpoint 8.' }
 if ($UseBlobTransfer -and $Checkpoint -notin 6, 7, 8, 10) { throw '-UseBlobTransfer applies only to host checkpoints 6, 7, 8 and 10.' }
 if ($UseRunCommandTransfer -and $Checkpoint -notin 6, 7, 8, 10) { throw '-UseRunCommandTransfer applies only to host checkpoints 6, 7, 8 and 10.' }
 if ($UseBlobTransfer -and $UseRunCommandTransfer) { throw 'Choose either -UseBlobTransfer or -UseRunCommandTransfer, not both.' }
@@ -70,6 +72,17 @@ try {
     if ($plan.selectionRevision) { $state.selectionRevision = $plan.selectionRevision }
     $null = @(Get-PhaseTwoMachines $plan)
     if ($Checkpoint -gt 6) { Assert-PreviousCheckpoint ($Checkpoint - 1) }
+    $mode = if ($WorkloadMode) {
+        if ($WorkloadMode -eq 'CpuOnly') { 'CpuOnly' } else { 'Full' }
+    } else { Get-PhaseTwoWorkloadMode $plan }
+    if ($Checkpoint -ge 8 -and $mode -eq 'CpuOnly' -and 'RHEL94-GUEST' -in @(Get-PhaseTwoMachines $plan)) {
+        throw 'CPU-only mode supports Windows guests only. Exclude RHEL using checkpoint 6 -SelectGuests, or use checkpoint 8 -WorkloadMode Full.'
+    }
+    if ($WorkloadMode -and $mode -ne (Get-PhaseTwoWorkloadMode $plan)) {
+        $plan | Add-Member -NotePropertyName workloadMode -NotePropertyValue $mode -Force
+        $RefreshHostStep = $true
+    }
+    $state.workloadMode = $mode
     if ($SqlArcRegion -and $SqlArcRegion -ne $plan.sqlArcRegion) {
         if ($Checkpoint -ne 7 -or -not $RefreshHostStep) {
             throw 'Changing an existing SQL Arc region requires checkpoint 7 with -SqlArcRegion and -RefreshHostStep. No plan change was saved.'
@@ -174,8 +187,14 @@ try {
     Write-DeploymentJson $planPath $plan
     if ($Checkpoint -eq 8 -and @(Get-PhaseTwoWorkloads $plan).Count -eq 0) {
         $state.status = 'Completed'
-        $state.workloads = 'NotApplicable'
-        Write-Host 'No SQL or RHEL participants selected. Workload installation is NotApplicable; proceed to checkpoint 9.'
+        if ($mode -eq 'CpuOnly') {
+            $state.workloads = 'Skipped'
+            Write-Host 'CPU-only mode: application workloads are skipped. Selected Windows machines retain OS-level monitoring; no SQL engine or RHEL workload is claimed. Proceed to checkpoint 9.'
+        }
+        else {
+            $state.workloads = 'NotApplicable'
+            Write-Host 'No SQL or RHEL participants selected. Workload installation is NotApplicable; proceed to checkpoint 9.'
+        }
         return
     }
     $receiptPath = Join-Path $bundle "results\$Checkpoint.json"

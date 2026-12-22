@@ -165,20 +165,20 @@ try {
     switch ($Checkpoint) {
         6 {
             foreach ($machine in (Get-PhaseTwoMachines $plan | Where-Object { $_ -ne 'RHEL94-GUEST' })) { Invoke-WindowsAction $machine Verify }
-            if ('RHEL' -in $workloads) { Invoke-LinuxAction Verify }
+            if ('RHEL94-GUEST' -in @(Get-PhaseTwoMachines $plan)) { Invoke-LinuxAction Verify }
             Write-Host 'Outer-host Arc is evaluation-only. This applies IMDS egress blocks on the selected participants; no agent disable or restart.'
             if ((Read-Host 'Type PREPARE to approve metadata protection') -cne 'PREPARE') { throw 'Preparation not approved.' }
             foreach ($machine in (Get-PhaseTwoMachines $plan | Where-Object { $_ -ne 'RHEL94-GUEST' })) { Invoke-WindowsAction $machine Prepare }
-            if ('RHEL' -in $workloads) { Invoke-LinuxAction Prepare }
+            if ('RHEL94-GUEST' -in @(Get-PhaseTwoMachines $plan)) { Invoke-LinuxAction Prepare }
         }
         7 {
             $previous = Get-Content -LiteralPath (Join-Path $results '6.json') -Raw | ConvertFrom-Json
             Assert-PhaseTwoReceipt $previous $plan 6
             if ((Read-Host 'Type ONBOARD to install/connect selected Arc agents using interactive device-code sign-in') -cne 'ONBOARD') { throw 'Onboarding not approved.' }
             foreach ($machine in (Get-PhaseTwoMachines $plan | Where-Object { $_ -ne 'RHEL94-GUEST' })) { Invoke-WindowsAction $machine Prepare }
-            if ('RHEL' -in $workloads) { Invoke-LinuxAction Prepare }
+            if ('RHEL94-GUEST' -in @(Get-PhaseTwoMachines $plan)) { Invoke-LinuxAction Prepare }
             foreach ($machine in (Get-PhaseTwoMachines $plan | Where-Object { $_ -ne 'RHEL94-GUEST' })) { Invoke-WindowsAction $machine Arc }
-            if ('RHEL' -in $workloads) { Invoke-LinuxAction Arc }
+            if ('RHEL94-GUEST' -in @(Get-PhaseTwoMachines $plan)) { Invoke-LinuxAction Arc }
         }
         8 {
             if (-not $plan.arcVerifiedUtc -or ([datetime]::UtcNow - [datetime]$plan.arcVerifiedUtc).TotalHours -gt 24) {
@@ -186,8 +186,14 @@ try {
             }
             if ($Workload -ne 'All' -and $Workload -notin $workloads) { throw "Workload $Workload is not selected in this bundle." }
             if ($workloads.Count -eq 0) {
-                $receipt.workloads = 'NotApplicable'
-                Write-Host 'No SQL or RHEL participants selected. No workload installation required.'
+                if ((Get-PhaseTwoWorkloadMode $plan) -eq 'CpuOnly') {
+                    $receipt.workloads = 'Skipped'
+                    Write-Host 'CPU-only mode: application workloads are skipped; no SQL engine or RHEL workload is claimed.'
+                }
+                else {
+                    $receipt.workloads = 'NotApplicable'
+                    Write-Host 'No SQL or RHEL participants selected. No workload installation required.'
+                }
                 break
             }
             Write-Host "Uses authorized SQL Server 2019 $SqlEdition media and your configured RHEL repositories. SQL licensing is your responsibility. No SQL Arc PAYG enrollment is performed."
@@ -216,20 +222,30 @@ try {
             }
             $logical = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
             if ($plan.hostVmSize -notin 'Standard_E8s_v6', 'Standard_E8s_v7' -or $logical -ne 8) { throw 'This 12-worker scene requires the planned E8 host with eight logical processors. No automatic resize or heavier scene.' }
+            $cpuOnly = (Get-PhaseTwoWorkloadMode $plan) -eq 'CpuOnly'
+            $receipt.workloadMode = Get-PhaseTwoWorkloadMode $plan
+            $verifyObserver = {
+                param([bool]$CpuOnly)
+                if ($env:COMPUTERNAME -ne 'SQL2019-GUEST') { throw 'The passive observer must be SQL2019-GUEST.' }
+                if (-not $CpuOnly -and (Get-Service MSSQLSERVER).Status -ne 'Running') {
+                    throw 'SQL must remain running during the demonstration.'
+                }
+            }
             $sqlSession = New-PSSession -VMName SQL2019-GUEST -Credential (Get-PhaseTwoCredential SQL2019-GUEST)
             try {
-                Invoke-Command -Session $sqlSession -ScriptBlock {
-                    if ((Get-Service MSSQLSERVER).Status -ne 'Running') { throw 'SQL must remain running during the demonstration.' }
+                Invoke-Command -Session $sqlSession -ScriptBlock $verifyObserver -ArgumentList $cpuOnly
+                if ($cpuOnly) {
+                    Write-Host "Runs four bounded workers on each of three Windows guests for $Seconds seconds. SQL2019-GUEST is a passive Windows observer, not a verified SQL server. No RHEL workload is required."
                 }
-                Invoke-LinuxAction VerifyWorkload
-                Write-Host "Runs four bounded workers on each of three Windows guests for $Seconds seconds. SQL is not loaded; RHEL stays the light victim."
+                else {
+                    Invoke-LinuxAction VerifyWorkload
+                    Write-Host "Runs four bounded workers on each of three Windows guests for $Seconds seconds. SQL is not loaded; RHEL stays the light victim."
+                }
                 if ((Read-Host "Type LOAD to approve CPU contention for $Seconds seconds") -cne 'LOAD') { throw 'CPU scene not approved.' }
                 $receipt.startedUtc = [datetime]::UtcNow.ToString('o')
                 & "$PSScriptRoot\assets\Start-LabCpuScene.ps1" -ExpectedHostName $plan.hostName -Seconds $Seconds
-                Invoke-LinuxAction VerifyWorkload
-                Invoke-Command -Session $sqlSession -ScriptBlock {
-                    if ((Get-Service MSSQLSERVER).Status -ne 'Running') { throw 'SQL is no longer running after the demonstration.' }
-                }
+                if (-not $cpuOnly) { Invoke-LinuxAction VerifyWorkload }
+                Invoke-Command -Session $sqlSession -ScriptBlock $verifyObserver -ArgumentList $cpuOnly
                 $receipt.seconds = $Seconds
             }
             finally { Remove-PSSession $sqlSession }
