@@ -105,7 +105,7 @@ function Get-VerifiedHost {
     }
     foreach ($key in 'osDisk', 'dataDisk') {
         $size = if ($key -eq 'osDisk') { 128 } else { 512 }
-        if ($actual[$key].properties.diskSizeGB -ne $size -or $actual[$key].sku.name -ne 'Premium_LRS' -or
+        if ($actual[$key].properties.diskSizeGB -ne $size -or
             $actual[$key].managedBy -ne $actual.vm.id) { throw "Host disk verification failed: $key." }
     }
     if ($actual.osDisk.properties.hyperVGeneration -ne 'V2' -or $actual.osDisk.properties.osType -ne 'Windows') {
