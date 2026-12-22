@@ -1,5 +1,9 @@
 # Interactive deployment
 
+For the shortest path with one or two Windows guests, start with the
+[quick demo setup](QUICKSTART-DEMO.md). It covers checkpoints 1-9, adding guests
+later, and optional CPU/alert branches.
+
 Checkpoint 01 builds the Azure foundation. Checkpoint 02 provisions the private
 Windows host VM. Checkpoint 03 prepares its data disk, installs Hyper-V and
 configures the internal guest network. Checkpoint 04 builds and verifies the

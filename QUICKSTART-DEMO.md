@@ -1,0 +1,475 @@
+# Quick setup: start small, add guests later
+
+The shortest supported demo path is **the host plus one Windows guest**.
+You can start with two guests instead, or add more after the first demo works.
+You do not need SQL, RHEL, a CPU load scene or alerts to demonstrate Arc and
+monitoring.
+
+```text
+1 -> 2 -> 3 -> 4 (one or two guests) -> skip 5 -> 6 -> 7 -> 8 -> 9
+                                                               |
+                                               optional: 10 and/or 11
+```
+
+This guide uses Run Command transfers and skips the optional Arc execution
+probes. It does not change script defaults or bypass other verification.
+Installing Arc on the outer Azure host VM is **lab evaluation only**, not a
+supported production deployment pattern.
+
+## Before starting
+
+- Use **Cloud Shell PowerShell** and an up-to-date checkout containing `assets`.
+  Run the Cloud Shell commands below from the folder containing
+  [Start-Deployment.ps1](Start-Deployment.ps1).
+- **Cloud Shell** means your operator session. **Host PowerShell** means an
+  elevated Windows PowerShell console inside the host, reached through Bastion.
+- Azure CLI and Bicep must be available. If Bicep is missing, run
+  `az bicep install`. Cloud Shell normally supplies Azure sign-in; use `az login`
+  if your operator session is not signed in.
+- Install the Arc CLI extension once, if it is not already installed.
+  **Cloud Shell:**
+
+  ```powershell
+  az extension add --name connectedmachine
+  ```
+
+- Have the required deployment, VM Run Command, Arc, extension, tagging and
+  Log Analytics query permissions. Required providers must already be registered:
+  `Microsoft.Network`, `Microsoft.OperationalInsights`, `Microsoft.Compute`,
+  `Microsoft.HybridCompute`, `Microsoft.GuestConfiguration`,
+  `Microsoft.HybridConnectivity` and `Microsoft.Insights`.
+- Use an available supported host size with sufficient family and regional
+  quota: `Standard_E8s_v6`, `Standard_E8s_v7` or `Standard_D16s_v6`.
+  All have 64 GiB RAM. Choose an E8 host if you intend to run the original
+  optional CPU-contention scene later.
+- **Preserve your state.** Keep [deployment.json](deployment.json) and the
+  checkout's hidden `.local` folder in approved persistent storage, or back
+  them up before ending the session. Do not assume a temporary Cloud Shell
+  checkout will survive a new session. Do not commit `.local` or credentials.
+- Bastion, NAT, public IPs, the VM, disks and monitoring incur charges. There is
+  no automatic teardown. Stopping the VM does not stop every resource's charges.
+
+Use single-dash PowerShell parameters: `-Checkpoint`, not `--Checkpoint`.
+Saved settings appear in brackets; press Enter to reuse them. Keep the same
+subscription, resource group, prefix and region when continuing a deployment.
+For another defaults file, add `-ConfigurationPath <path>` to each entry command.
+
+Run **one operation at a time** against the host. Wait for a guest build or
+checkpoint operation to finish before starting another.
+
+## 1. Deploy the foundation
+
+**Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 1
+```
+
+Enter the subscription, resource group, Azure region code and resource prefix.
+The prefix is 1-8 lowercase letters/digits, starting with a letter.
+
+If needed, approve resource-group creation with `CREATE`. Review what-if and
+type `DEPLOY` only when satisfied. Continue after checkpoint 1 completes.
+
+## 2. Provision the host
+
+**Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 2
+```
+
+Reuse your saved settings and choose a supported host size with available quota.
+For a new host, approve `PREVIEW`, enter and securely save the host password,
+review what-if, then approve `DEPLOY`.
+
+After completion, open the host VM in Azure Portal, select **Connect > Bastion**,
+and verify that you can sign in as `labadmin`. Keep passwords out of transcripts,
+recordings and shared logs.
+
+## 3. Prepare Hyper-V
+
+**Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 3
+```
+
+For the initial build:
+
+1. Review and approve `PREPARE` for the data disk and Hyper-V installation.
+   The `F:` drive is created **inside the host VM**, not in Cloud Shell.
+2. Approve `RESTART` when ready. Bastion will disconnect.
+3. After the host restarts and its Azure VM Agent is ready, rerun the same
+   checkpoint 3 command.
+4. Approve `CONFIGURE` when prompted and wait for completion.
+
+Keep the Azure VM Agent enabled; guest builds and bundle transfers use it.
+
+## 4. Build only the Windows guests you need now
+
+Start with **one** guest. **Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 4 -GuestName WIN2022-GUEST
+```
+
+Review the evaluation terms, approve `BUILD`, and enter a separate guest
+`labadmin` password. Save it securely; later host steps need it.
+
+Wait until that guest is verified successfully. No guest build commands need
+to be pasted into the host. To resume an interrupted build, rerun the same
+checkpoint 4 command with the **same `-GuestName`**.
+
+**You can continue to checkpoint 6 with just this guest.**
+
+For a two-guest demo, build the second guest after the first finishes.
+**Cloud Shell, optional:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 4 -GuestName WIN2025-GUEST-01
+```
+
+`WIN2019-GUEST` is also supported. Use whichever one or two Windows guests suit
+your demo; you do not need to build all of them. `SQL2019-GUEST` is an optional
+workload guest, not required for this Windows-only path.
+
+### Optional SQL guest and installation media
+
+**Cloud Shell, optional:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 4 -GuestName SQL2019-GUEST
+```
+
+This builds the **Windows guest**, not the SQL Server engine. For a first SQL
+installation, obtain the SQL Server 2019 ISO **before checkpoint 8**, not before
+checkpoint 4. Download or copy it separately onto the **host VM**, for example
+under `F:\ISO`; the script bundle transfer does not transfer installation ISOs.
+
+The default requires authorized **Enterprise Core** media. For a non-production
+Developer lab, use Microsoft's SQL Server 2019 downloader, choose
+**Download Media > ISO**, and use `-SqlEdition Developer` on the host at
+checkpoint 8. Evaluation media are not supported. See the
+[SQL media download and edition instructions](PHASE-TWO.md#08-configure-workloads).
+An already-installed matching SQL engine does not require the ISO again.
+
+## 5. Optional: install RHEL
+
+**Skip this section for the fastest Windows-only path.** To include
+`RHEL94-GUEST`, finish any active Windows builds, then:
+
+1. Obtain the authorized **RHEL 9.4 x86_64 Binary DVD**, not the Boot ISO.
+   Verify Red Hat's published checksum and stage it on the **host VM** at:
+
+   ```text
+   F:\ISO\rhel-9.4-x86_64-dvd.iso
+   ```
+
+   Download/copy the ISO separately; Run Command bundle transfers do not move
+   installation media. Have at least 150 GiB free disk and 12 GiB free RAM
+   on the host for preparation.
+
+2. **Cloud Shell:**
+
+   ```powershell
+   .\Start-Deployment.ps1 -Checkpoint 5
+   ```
+
+   Review and approve `CREATE`. This prepares the VM and boots its installer;
+   it does **not** install Linux automatically. `AwaitingInstallation` is the
+   expected checkpoint 5 state.
+
+3. Connect to the host through **Bastion**, then open
+   **Hyper-V Manager > RHEL94-GUEST > Connect**.
+   Install RHEL 9.4 **Server** on its intended blank 127-GiB disk.
+   Keep root login disabled and create `labadmin` with administrator/wheel
+   membership and a private password.
+
+4. Configure the guest:
+   - Hostname: `RHEL94-GUEST`
+   - Address: `192.168.100.14/24`
+   - Gateway: `192.168.100.1`
+   - DNS: `8.8.8.8,1.1.1.1`
+   - Time zone: `Asia/Bangkok`
+   - SELinux: **Enforcing**
+
+5. After installation, eject the DVD in Hyper-V settings and reboot the
+   **guest**, not the host. Ensure the host has OpenSSH Client (`ssh.exe` and
+   `scp.exe`). Verify the guest's SSH host-key fingerprint through its console
+   before accepting it. **Host PowerShell:**
+
+   ```powershell
+   ssh -l labadmin 192.168.100.14
+   ```
+
+6. Confirm the OS, hostname, network, sudo access and enforcing SELinux.
+   Configure authorized Red Hat repositories/entitlements inside RHEL before
+   checkpoints 7-8; nginx and collectors are installed at checkpoint 8.
+
+Continue to checkpoint 6 once Linux is installed and reachable. Do not wait
+for checkpoint 5 alone to certify the OS: later host verification does that.
+For detailed checks and reruns, see the
+[guided RHEL installation](README.md#checkpoint-05-guided-rhel-installation) and
+[SSH/repository prerequisites](PHASE-TWO.md#prerequisites-and-boundaries).
+
+## 6. Select participants and prepare Arc
+
+**Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 6 -SelectGuests -UseRunCommandTransfer
+```
+
+Select only installed, running guests. For example:
+
+```text
+WIN2022-GUEST
+```
+
+Or, if both guests are ready:
+
+```text
+WIN2022-GUEST,WIN2025-GUEST-01
+```
+
+If you also installed RHEL or built the SQL guest, include `RHEL94-GUEST`
+and/or `SQL2019-GUEST` in the same selection. Select only guests whose OS
+installation has finished.
+
+The host is included automatically. Confirm the selection with `SELECT`.
+The script sends the bundle to the host and prints its exact folder and commands.
+An `AwaitingHost` state is expected at this point, not a failure.
+
+**Host PowerShell:** use the printed folder, then run:
+
+```powershell
+Set-Location '<printed-host-bundle-folder>'
+.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 6
+```
+
+Supply selected guest credentials when prompted. Review and approve `PREPARE`
+for Arc metadata protection. Leave the resulting receipt in that folder.
+
+**Cloud Shell:** collect and verify the receipt:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 6 -UseRunCommandTransfer
+```
+
+No manual file copy, Blob setup or host upload command is needed. You do not
+need `-SelectGuests` again merely to collect the receipt.
+
+## 7. Onboard Arc without the optional execution probes
+
+**Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 7 -UseRunCommandTransfer -SkipArcProbe
+```
+
+**Host PowerShell:** switch to the **new folder printed for checkpoint 7**:
+
+```powershell
+Set-Location '<printed-checkpoint-7-bundle-folder>'
+.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 7
+```
+
+Approve `ONBOARD` and complete the credential/device-code sign-ins as prompted.
+Matching existing Arc registrations are verified rather than disconnected
+and reinstalled.
+
+**Cloud Shell:** collect the receipt and finish verification:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 7 -UseRunCommandTransfer -SkipArcProbe
+```
+
+Use `-SkipArcProbe` on **both** Cloud Shell invocations. It skips only the
+optional Arc Run Command create/execute/delete checks, not registration checks
+or monitoring validation. Probe verification is recorded as `Skipped`, not
+`Verified`. It does not cancel an already-running probe.
+
+The transfer still uses **Azure VM Run Command**, which is separate from the
+optional **Arc Run Command** probes.
+
+## 8. Record or install workloads
+
+### Windows-only, without SQL or RHEL
+
+**Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 8
+```
+
+With only Windows guests and no `SQL2019-GUEST` or `RHEL94-GUEST` selected,
+this completes locally with workloads marked `NotApplicable`.
+
+**Do run checkpoint 8.** Checkpoint 9 requires its completed state, even though
+there is no host workload installation for this demo.
+
+### If SQL or RHEL is selected
+
+Use this branch instead of the Windows-only command above. Ensure the SQL ISO
+is on the host for a first SQL installation and RHEL repositories are configured
+when RHEL is selected.
+
+**Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 8 -UseRunCommandTransfer
+```
+
+**Host PowerShell:** use the newly printed folder:
+
+```powershell
+Set-Location '<printed-checkpoint-8-bundle-folder>'
+.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 8
+```
+
+For **Developer** SQL media, replace the host invocation with:
+
+```powershell
+.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 8 -SqlEdition Developer
+```
+
+Keep that edition option on SQL reruns. Review and approve `WORKLOADS`.
+For a first SQL installation, enter the actual **host ISO path** when prompted.
+Save the collector password securely and reuse the same password on reruns.
+Only selected workloads are required; RHEL-only does not need SQL media.
+
+If SQL setup requests a reboot, perform the planned **guest-only** reboot and
+rerun the host step. After host completion, **Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 8 -UseRunCommandTransfer
+```
+
+Continue to checkpoint 9 after receipt verification completes.
+
+## 9. Enable monitoring and finish the small demo
+
+**Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 9
+```
+
+Review and approve `MONITOR`. The script configures the Azure Monitor Agent,
+data collection and a workbook for the selected machines, then verifies fresh
+telemetry. Agent provisioning and ingestion still need to complete; do not
+start a second checkpoint while waiting.
+
+After success:
+
+- In **Azure Arc > Machines**, confirm the host and selected guests are Connected.
+- Check that their Azure Monitor Agent extensions succeeded.
+- Open the generated workbook and inspect host/guest CPU and guest scheduling
+  wait. The script's final checks require fresh Heartbeat and Perf data.
+
+**The main demo is complete here.** SQL, Linux, load generation and email are
+not prerequisites.
+
+## Add another guest later
+
+Finish any active operation first. You do not need to rebuild the host or repeat
+checkpoints 1-3 simply to add a guest.
+
+1. **Cloud Shell:** build the additional guest, for example:
+
+   ```powershell
+   .\Start-Deployment.ps1 -Checkpoint 4 -GuestName WIN2025-GUEST-01
+   ```
+
+2. After it completes, **Cloud Shell:**
+
+   ```powershell
+   .\Start-Deployment.ps1 -Checkpoint 6 -SelectGuests -UseRunCommandTransfer
+   ```
+
+3. Select **all guests you want to keep monitoring, including the new guest**.
+   For example, `WIN2022-GUEST,WIN2025-GUEST-01`. If you started with Windows
+   2019 and added Windows 2022, select `WIN2019-GUEST,WIN2022-GUEST`.
+4. Repeat the host/Cloud Shell checkpoint 6 exchange, then checkpoints 7-9 above.
+   Keep `-SkipArcProbe` on checkpoint 7. Use each checkpoint's newly printed
+   host folder, not an earlier bundle.
+5. If alerts were configured, rerun checkpoint 11 after monitoring to reconcile
+   the expanded selection.
+
+Changing the selection invalidates later local acceptance; it does not rebuild
+matching guests or reinstall matching Arc agents. Do not select only the new
+guest unless you intentionally want to exclude earlier guests from this demo.
+
+To add SQL or RHEL instead, follow the full [workload prerequisites and flow](PHASE-TWO.md#prerequisites-and-boundaries).
+Checkpoint 8 will then require the selected workloads rather than `NotApplicable`.
+
+## 10. Optional CPU-contention scene
+
+**Skip this for the one/two-guest demo.** The original scene requires all five
+guests, installed SQL/RHEL workloads, verified monitoring and an E8 host with
+eight actual logical processors. A D16 host is not supported for that scene.
+
+Once those prerequisites are met, **Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 10 -UseRunCommandTransfer
+```
+
+**Host PowerShell:** use the newly printed folder:
+
+```powershell
+Set-Location '<printed-checkpoint-10-bundle-folder>'
+.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 10 -Seconds 60
+```
+
+Review and approve `LOAD`. After host completion, **Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 10 -UseRunCommandTransfer
+```
+
+This proves bounded execution and cleanup, not that any particular contention
+or alert threshold was reached. See the [full CPU-scene requirements](PHASE-TWO.md#10-optional-bounded-contention-demonstration).
+
+## 11. Optional alerts and email
+
+This can follow checkpoint 9 directly. **Checkpoint 10 is not required.**
+
+**Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 11
+```
+
+Leave the lab quiet for the required baseline, enter one approved email address,
+and follow the `CALIBRATE` and `ALERTS` approvals. No host command or bundle
+transfer is needed. Alert configuration is separate from proving notification
+delivery or an alert firing.
+
+See [alert calibration, costs and verification](PHASE-TWO.md#11-optional-alerts-and-email).
+
+## Pause, resume and common blockers
+
+- Pause after a Cloud Shell checkpoint reports completion. An `AwaitingHost`
+  checkpoint still needs its host work and receipt collection.
+- Preserve `deployment.json` and the complete hidden `.local` folder. Azure
+  resources alone do not restore lost bundle/request IDs, receipts or transfer
+  pins. Restore your saved state before treating a new session as a resume.
+- Rerun the same checkpoint and options after an interruption. For checkpoint
+  4, retain the guest name; for checkpoint 7, retain `-SkipArcProbe`.
+- Do not use `-RefreshHostStep` for a normal retry. It requests fresh execution
+  and invalidates later acceptance. Stale receipts require fresh verification;
+  never edit receipts or local state to make a checkpoint pass.
+- If checkpoint 7 stops before per-machine progress, check that the
+  `connectedmachine` CLI extension is installed in **Cloud Shell**.
+- If the host is stopped, deliberately start it and wait for Azure VM Agent
+  readiness before resuming; these checkpoints do not automatically start it.
+- If a resource/configuration check fails, inspect the reported field. Do not
+  delete/recreate resources or change disk types just to retry.
+
+Manual and [authenticated Blob transfers](PHASE-TWO.md#optional-authenticated-blob-transfers)
+remain alternatives. This guide chooses
+[Run Command transfers](PHASE-TWO.md#optional-run-command-transfers) to avoid
+extra storage setup. Do not combine transfer switches or switch methods while
+a checkpoint exchange is pending.
