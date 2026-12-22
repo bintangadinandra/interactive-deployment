@@ -26,8 +26,15 @@ supported production deployment pattern.
 - Azure CLI and Bicep must be available. If Bicep is missing, run
   `az bicep install`. Cloud Shell normally supplies Azure sign-in; use `az login`
   if your operator session is not signed in.
-- Install the Arc CLI extension once, if it is not already installed.
+- Check the Arc CLI extension in **each fresh Cloud Shell session**; do not
+  assume an earlier session's installation is still available.
   **Cloud Shell:**
+
+  ```powershell
+  az extension show --name connectedmachine --query version -o tsv
+  ```
+
+  If it reports that the extension is not installed, install it before continuing:
 
   ```powershell
   az extension add --name connectedmachine
@@ -267,11 +274,32 @@ need `-SelectGuests` again merely to collect the receipt.
 
 ## 7. Onboard Arc without the optional execution probes
 
+First, confirm the extension check above succeeded and run this **read-only
+Cloud Shell check** before starting checkpoint 7:
+
+```powershell
+$config = Get-Content .\deployment.json -Raw | ConvertFrom-Json
+az connectedmachine list `
+  --subscription $config.subscriptionId `
+  --resource-group $config.resourceGroup `
+  --query "[].{Name:name,Status:status,Location:location}" `
+  --output table
+```
+
+Use your actual configuration-file path if it is not `deployment.json`.
+An empty list is expected if nothing has been onboarded yet. For an existing
+deployment, the table shows registrations without the large public-key columns.
+If this command hangs or fails, resolve the CLI/API issue before running the
+checkpoint; `-SkipArcProbe` does not bypass this machine-list request.
+
 **Cloud Shell:**
 
 ```powershell
 .\Start-Deployment.ps1 -Checkpoint 7 -UseRunCommandTransfer -SkipArcProbe
 ```
+
+The next host command uses device-code sign-in. To use a client secret,
+follow the optional service-principal branch below **instead**.
 
 **Host PowerShell:** switch to the **new folder printed for checkpoint 7**:
 
@@ -284,11 +312,69 @@ Approve `ONBOARD` and complete the credential/device-code sign-ins as prompted.
 Matching existing Arc registrations are verified rather than disconnected
 and reinstalled.
 
+### Optional: service principal instead of device-code sign-in
+
+For the Windows-only demo, customer IT can approve an **App registration**
+with **Azure Connected Machine Onboarding** on the lab resource group and a
+valid client secret. This is not a user-assigned managed identity. Cloud Shell
+still uses your operator account; Windows guest administrator passwords are
+still needed for PowerShell Direct.
+
+After updating the checkout, **Cloud Shell:** prepare a fresh checkpoint-7
+bundle so an earlier completed receipt or pinned upload is not reused:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 7 -UseRunCommandTransfer -SkipArcProbe -RefreshHostStep
+```
+
+This retains checkpoint 6 but invalidates later acceptance. Use the **newly
+printed host folder**, not a bundle from an earlier upload.
+
+**Host PowerShell:**
+
+```powershell
+Set-Location '<newly-printed-checkpoint-7-bundle-folder>'
+.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 7 -UseServicePrincipal
+```
+
+Approve `ONBOARD`, then enter the **Application (client) ID** and **client
+secret value**, not its Secret ID. The secret prompt is secure; it is reused
+for this run's selected Windows participants. The tenant comes from the plan.
+No browser/device code is used for new service-principal connections, and an
+authentication failure does not fall back to device-code login.
+
+The secret is not saved in configuration defaults, bundles or receipts, or
+passed as a plaintext command-line argument. Each machine briefly uses an
+access-restricted temporary agent configuration file, deleted afterward even
+on authentication failure. Agent connection output is suppressed in this mode
+to avoid exposing credentials. Existing matching registrations are still
+verified without reconnection; checkpoint-6 protections remain unchanged.
+Avoid forcibly terminating the shell or VM during authentication; doing so
+can prevent temporary-file cleanup.
+
+`-UseServicePrincipal` applies **only to the host checkpoint-7 command**, not
+the Cloud Shell entry point. This first option supports Windows participants
+and client secrets only. A selection containing RHEL is explicitly rejected;
+the original device-code flow remains available.
+
+For a one-guest re-onboarding test, remove its extensions before disconnecting.
+If you deleted its Arc resource in the portal, clear the local Arc registration
+inside that guest with `azcmagent disconnect --force-local-only` before the test.
+Do not delete the Hyper-V VM or uninstall its OS. See Microsoft's
+[disconnect instructions](https://learn.microsoft.com/en-us/azure/azure-arc/servers/uninstall-agent)
+and [service-principal onboarding requirements](https://learn.microsoft.com/en-us/azure/azure-arc/servers/onboard-service-principal).
+
+### Collect the receipt (either authentication method)
+
 **Cloud Shell:** collect the receipt and finish verification:
 
 ```powershell
 .\Start-Deployment.ps1 -Checkpoint 7 -UseRunCommandTransfer -SkipArcProbe
 ```
+
+For either authentication method, do **not** repeat `-RefreshHostStep` when
+collecting the completed receipt. Continue through checkpoints 8-9 after
+acceptance, using `-WorkloadMode CpuOnly` at 8 if SQL installation is not wanted.
 
 Use `-SkipArcProbe` on **both** Cloud Shell invocations. It skips only the
 optional Arc Run Command create/execute/delete checks, not registration checks
@@ -506,8 +592,10 @@ See [alert calibration, costs and verification](PHASE-TWO.md#11-optional-alerts-
 - Do not use `-RefreshHostStep` for a normal retry. It requests fresh execution
   and invalidates later acceptance. Stale receipts require fresh verification;
   never edit receipts or local state to make a checkpoint pass.
-- If checkpoint 7 stops before per-machine progress, check that the
-  `connectedmachine` CLI extension is installed in **Cloud Shell**.
+- If checkpoint 7 stops at `Reading selected Arc registrations`, it is waiting
+  for `az connectedmachine list`, not an Arc execution probe. Check the
+  extension and run the [read-only CLI check in step 7](#7-onboard-arc-without-the-optional-execution-probes)
+  directly in **Cloud Shell** before retrying.
 - If the host is stopped, deliberately start it and wait for Azure VM Agent
   readiness before resuming; these checkpoints do not automatically start it.
 - If a resource/configuration check fails, inspect the reported field. Do not

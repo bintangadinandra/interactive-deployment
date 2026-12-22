@@ -174,6 +174,193 @@ try {
     }
     $tokens = $null; $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile("$root\host\Invoke-PhaseTwoHost.ps1", [ref]$tokens, [ref]$errors)
+    Test 'Arc service-principal authentication protects its config, cleans failures and never falls back to device code' {
+        & {
+            $windowsAst = [Management.Automation.Language.Parser]::ParseFile("$root\host\PhaseTwoWindows.ps1", [ref]$tokens, [ref]$errors)
+            $body = @($windowsAst.EndBlock.Statements | Where-Object {
+                $_ -isnot [Management.Automation.Language.AssignmentStatementAst] -or $_.Left.Extent.Text -ne '$agent'
+            } | ForEach-Object { $_.Extent.Text }) -join "`n"
+            $windows = [scriptblock]::Create($windowsAst.ParamBlock.Extent.Text + "`n`$agent = 'Test-ArcAgent'`n" + $body)
+            $clientId = '33333333-3333-3333-3333-333333333333'
+            $secretText = 'OfflineArcSecret-NotARealCredential!"\+'
+            $secure = ConvertTo-SecureString $secretText -AsPlainText -Force
+            $sp = New-Object Management.Automation.PSCredential($clientId, $secure)
+            $settings = @{
+                Action = 'Arc'; ExpectedName = $testMachineName
+                SubscriptionId = '11111111-1111-1111-1111-111111111111'
+                TenantId = '22222222-2222-2222-2222-222222222222'
+                ResourceGroup = 'rg-lab'; Location = 'eastus'; ResourcePrefix = 'demo'
+            }
+            $state = @{ connected = $false; config = $null; connects = 0; fail = $false; throws = $false; aclFails = $false; wrongScope = $false; expectSp = $true }
+            function Test-Path {
+                param($LiteralPath)
+                if ($LiteralPath -eq 'Test-ArcAgent') { return $true }
+                Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
+            }
+            function Set-Acl {
+                param($LiteralPath, $AclObject, $ErrorAction)
+                $state.config = $LiteralPath
+                Assert ([IO.File]::ReadAllText($LiteralPath) -eq '') 'Credentials were written before restricting file access.'
+                if ($state.aclFails) { throw 'Offline ACL denied.' }
+                Microsoft.PowerShell.Security\Set-Acl -LiteralPath $LiteralPath -AclObject $AclObject -ErrorAction Stop
+            }
+            function Test-ArcAgent {
+                $a = @($args)
+                $global:LASTEXITCODE = 0
+                switch ($a[0]) {
+                    show {
+                        @{
+                            status = 'Connected'; resourceName = $testMachineName
+                            subscriptionId = $(if ($state.connected) { if ($state.wrongScope) { 'other' } else { $settings.SubscriptionId } } else { $null })
+                            tenantId = $settings.TenantId; resourceGroup = $settings.ResourceGroup; location = $settings.Location
+                        } | ConvertTo-Json -Compress
+                    }
+                    check { }
+                    connect {
+                        $state.connects++
+                        Assert (($a -join ' ') -notmatch [regex]::Escape($secretText)) 'Client secret leaked into agent arguments.'
+                        Assert ($a[[array]::IndexOf($a, '--tenant-id') + 1] -eq $settings.TenantId) 'Agent used a tenant outside the plan.'
+                        if ($state.expectSp) {
+                            Assert ($a -contains '--config' -and $a -notcontains '--use-device-code' -and $a -notcontains '--service-principal-secret') 'Service-principal auth used an unsafe argument or device-code fallback.'
+                            $path = $a[[array]::IndexOf($a, '--config') + 1]
+                            $config = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+                            Assert ($config.'service-principal-id' -eq $clientId -and $config.'service-principal-secret' -ceq $secretText) 'Agent config changed the client ID or secret.'
+                            $acl = Get-Acl -LiteralPath $path
+                            $allowed = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18')
+                            $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+                            Assert ($acl.AreAccessRulesProtected -and $rules.Count -eq 2) 'Credential file inherits access or has unexpected permissions.'
+                            Assert (@($rules | Where-Object { $_.IdentityReference.Value -notin $allowed -or $_.AccessControlType -ne 'Allow' }).Count -eq 0) 'Credential file permits another principal.'
+                            & $env:ComSpec /c 'echo Offline native agent progress 1>&2 & exit /b 0'
+                        }
+                        else { Assert ($a -contains '--use-device-code' -and $a -notcontains '--config') 'Default device-code authentication changed.' }
+                        if ($state.throws) { throw "Offline authentication failure containing $secretText" }
+                        if ($state.fail) { $global:LASTEXITCODE = 42; Write-Output $secretText; return }
+                        $state.connected = $true
+                    }
+                    default { throw 'Unexpected agent action.' }
+                }
+            }
+            try {
+                $output = (& $windows @settings -ServicePrincipalCredential $sp 6>&1 | Out-String)
+                Assert ($state.connected -and $state.connects -eq 1) 'Service-principal registration was not completed.'
+                Assert (-not (Test-Path $state.config)) 'Successful authentication left a credential file.'
+                Assert (-not $output.Contains($secretText)) 'Agent output exposed the secret.'
+                & $windows @settings -ServicePrincipalCredential $sp
+                Assert ($state.connects -eq 1) 'Matching registration was reconnected.'
+                $state.wrongScope = $true
+                Assert-Throws { & $windows @settings -ServicePrincipalCredential $sp } 'another identity or scope'
+                $state.wrongScope = $false
+                foreach ($failure in 'fail', 'throws', 'aclFails') {
+                    $state.connected = $false; $state[$failure] = $true
+                    $before = $state.connects
+                    $pattern = if ($failure -eq 'aclFails') { 'ACL denied' } else { 'Arc service-principal' }
+                    $failureText = $null
+                    try { & $windows @settings -ServicePrincipalCredential $sp } catch { $failureText = $_.Exception.Message }
+                    Assert ($failureText -match $pattern -and -not $failureText.Contains($secretText)) 'Authentication failure was hidden or exposed the secret.'
+                    Assert (-not (Test-Path $state.config)) 'Failed authentication left a credential file.'
+                    $expected = if ($failure -eq 'aclFails') { $before } else { $before + 1 }
+                    Assert ($state.connects -eq $expected) 'Authentication attempted a fallback connection or ran before protecting the config.'
+                    $state[$failure] = $false
+                }
+                $state.expectSp = $false; $state.connected = $false
+                & $windows @settings
+                Assert ($state.connected) 'Default device-code registration failed.'
+            }
+            finally { $secure.Dispose() }
+        }
+    }
+    Test 'Host service-principal mode prompts once, validates input and routes credentials only to Arc actions' {
+        & {
+            $checkpointSwitch = $ast.Find({
+                param($node)
+                $node -is [Management.Automation.Language.SwitchStatementAst] -and $node.Condition.Extent.Text -eq '$Checkpoint'
+            }, $true)
+            $onboardClause = $checkpointSwitch.Clauses | Where-Object { $_.Item1.Extent.Text -eq '7' }
+            $onboard = [scriptblock]::Create(($onboardClause.Item2.Statements | ForEach-Object { $_.Extent.Text }) -join "`n")
+            $clientId = '33333333-3333-3333-3333-333333333333'
+            $state = @{ prompts = 0; calls = @(); clientId = $clientId; empty = $false }
+            $plan = [pscustomobject]@{
+                hostName = 'vm-demo'; bundleId = ('a' * 32); selectionRevision = ('b' * 32)
+                requests = [pscustomobject]@{ '6' = ('c' * 32) }
+                guests = @('WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST')
+                subscriptionId = '11111111-1111-1111-1111-111111111111'; tenantId = '22222222-2222-2222-2222-222222222222'
+                resourceGroup = 'rg-lab'; region = 'eastus'; sqlArcRegion = 'malaysiawest'; resourcePrefix = 'demo'
+            }
+            $results = $fixture
+            function Get-Content {
+                param($LiteralPath, [switch]$Raw)
+                @{
+                    checkpoint = 6; status = 'Completed'; bundleId = $plan.bundleId; requestId = $plan.requests.'6'
+                    hostName = $plan.hostName; machines = @(Get-PhaseTwoMachines $plan)
+                    completedUtc = [datetime]::UtcNow.ToString('o'); selectionRevision = $plan.selectionRevision
+                } | ConvertTo-Json -Depth 10
+            }
+            function Read-Host {
+                param($Prompt, [switch]$AsSecureString)
+                if ($AsSecureString) {
+                    $state.prompts++
+                    if ($state.empty) { return (New-Object Security.SecureString) }
+                    return (ConvertTo-SecureString 'OfflineArcSecret-NotARealCredential!' -AsPlainText -Force)
+                }
+                if ($Prompt -like 'Type ONBOARD*') { return 'ONBOARD' }
+                return $state.clientId
+            }
+            function Invoke-WindowsAction {
+                param($Machine, $Action)
+                $state.calls += "$Machine/$Action"
+                if ($Action -eq 'Arc' -and $UseServicePrincipal) {
+                    Assert ($servicePrincipalCredential.UserName -eq $clientId) 'Host lost the shared onboarding credential.'
+                }
+            }
+            $UseServicePrincipal = $true
+            $servicePrincipalCredential = $null; $servicePrincipalSecret = $null
+            try {
+                & $onboard
+                Assert ($state.prompts -eq 1 -and $state.calls.Count -eq 10) 'Host did not prepare/onboard exactly the host and four guests with one secret prompt.'
+                $plan.guests += 'RHEL94-GUEST'
+                Assert-Throws { & $onboard } 'Windows participants only'
+                $plan.guests = @($plan.guests | Where-Object { $_ -ne 'RHEL94-GUEST' })
+                $state.clientId = 'not-an-application-id'
+                Assert-Throws { & $onboard } 'must be a GUID'
+                $state.clientId = $clientId; $state.empty = $true
+                Assert-Throws { & $onboard } 'non-empty'
+                $UseServicePrincipal = $false
+                $before = $state.prompts
+                & $onboard
+                Assert ($state.prompts -eq $before) 'Default onboarding asked for a service-principal secret.'
+                $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-WindowsAction' }, $true)
+                . ([scriptblock]::Create($definition.Extent.Text))
+                $servicePrincipalCredential = New-Object Management.Automation.PSCredential($clientId, (ConvertTo-SecureString 'OfflineArcSecret-NotARealCredential!' -AsPlainText -Force))
+                function Get-PhaseTwoCredential { param($Machine); return (Get-Credential -UserName labadmin) }
+                function Invoke-Command {
+                    param($VMName, $Credential, $FilePath, $ArgumentList)
+                    Assert ($ArgumentList[4] -eq $plan.tenantId -and $ArgumentList[6] -eq 'malaysiawest') 'Onboarding changed the SQL tenant/region.'
+                    if ($ArgumentList[0] -eq 'Arc') {
+                        Assert ($ArgumentList.Count -eq 9 -and $ArgumentList[8] -is [Management.Automation.PSCredential]) 'Service principal was not sent as a credential over PowerShell Direct.'
+                    }
+                    else { Assert ($ArgumentList.Count -eq 8) 'Service-principal credential was sent to an unrelated action.' }
+                }
+                Invoke-WindowsAction SQL2019-GUEST Arc
+                Invoke-WindowsAction SQL2019-GUEST Prepare
+            }
+            finally {
+                if ($servicePrincipalSecret) { $servicePrincipalSecret.Dispose() }
+                if ($servicePrincipalCredential) { $servicePrincipalCredential.Password.Dispose() }
+            }
+        }
+    }
+    Test 'Host service-principal credentials are disposed even if receipt writing fails' {
+        & {
+            $outerTry = $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] }
+            $cleanup = [scriptblock]::Create(($outerTry.Finally.Statements | ForEach-Object { $_.Extent.Text }) -join "`n")
+            $servicePrincipalSecret = ConvertTo-SecureString 'OfflineArcSecret-NotARealCredential!' -AsPlainText -Force
+            $credentials = @{}
+            function Write-DeploymentJson { param($Path, $Value); throw 'Offline receipt write failure.' }
+            Assert-Throws { & $cleanup } 'receipt write failure'
+            Assert-Throws { $servicePrincipalSecret.Copy() } 'disposed'
+        }
+        Assert-Throws { & "$root\host\Invoke-PhaseTwoHost.ps1" -Checkpoint 6 -UseServicePrincipal } 'only to host checkpoint 7'
+    }
     Test 'CPU monitoring prerequisite accepts older verification but rejects a missing proof' {
         $guard = $ast.Find({
             param($node)

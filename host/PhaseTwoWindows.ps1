@@ -6,7 +6,8 @@ param(
     [string]$TenantId,
     [string]$ResourceGroup,
     [string]$Location,
-    [string]$ResourcePrefix
+    [string]$ResourcePrefix,
+    [Management.Automation.PSCredential]$ServicePrincipalCredential
 )
 $ErrorActionPreference = 'Stop'
 if ([Net.Dns]::GetHostName() -ne $ExpectedName) { throw "Unexpected Windows identity. Expected $ExpectedName." }
@@ -76,10 +77,57 @@ if ($info.subscriptionId) {
 else {
     & $agent check --location $Location
     if ($LASTEXITCODE -ne 0) { throw 'Arc endpoint check failed.' }
-    & $agent connect --subscription-id $SubscriptionId --tenant-id $TenantId --resource-group $ResourceGroup `
-        --resource-name $ExpectedName --location $Location --use-device-code `
-        --tags "Workload=ArcMonitor,Environment=Lab,managedBy=interactive-deployment,labPrefix=$ResourcePrefix" | ForEach-Object { Write-Host $_ }
-    if ($LASTEXITCODE -ne 0) { throw 'Arc connection failed. Check device-code sign-in and onboarding permissions.' }
+    $connectArguments = @('connect', '--subscription-id', $SubscriptionId, '--tenant-id', $TenantId,
+        '--resource-group', $ResourceGroup, '--resource-name', $ExpectedName, '--location', $Location,
+        '--tags', "Workload=ArcMonitor,Environment=Lab,managedBy=interactive-deployment,labPrefix=$ResourcePrefix")
+    if ($ServicePrincipalCredential) {
+        $authenticationPath = Join-Path $env:TEMP ('ArcOnboarding-' + [guid]::NewGuid().ToString('N') + '.json')
+        $created = $false
+        try {
+            New-Item -Path $authenticationPath -ItemType File -ErrorAction Stop | Out-Null
+            $created = $true
+            $acl = New-Object Security.AccessControl.FileSecurity
+            $acl.SetAccessRuleProtection($true, $false)
+            $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl.SetOwner($user)
+            foreach ($sid in @($user, (New-Object Security.Principal.SecurityIdentifier('S-1-5-18')))) {
+                $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')))
+            }
+            Set-Acl -LiteralPath $authenticationPath -AclObject $acl -ErrorAction Stop
+            $authentication = @{
+                'service-principal-id' = $ServicePrincipalCredential.UserName
+                'service-principal-secret' = $ServicePrincipalCredential.GetNetworkCredential().Password
+            }
+            [IO.File]::WriteAllText($authenticationPath, ($authentication | ConvertTo-Json -Compress),
+                (New-Object Text.UTF8Encoding($false)))
+            $authentication = $null
+            Write-Host "[$ExpectedName] Connecting Arc using the approved service principal; authentication output is not streamed."
+            $previousErrorAction = $ErrorActionPreference
+            try {
+                # Windows PowerShell otherwise treats redirected native stderr as a terminating error.
+                $ErrorActionPreference = 'Continue'
+                & $agent @connectArguments --config $authenticationPath *> $null
+                $connectExitCode = $LASTEXITCODE
+            }
+            catch {
+                throw 'Arc service-principal authentication could not complete. Check local agent logs and approved credential/RBAC configuration. No device-code fallback was attempted.'
+            }
+            finally { $ErrorActionPreference = $previousErrorAction }
+            if ($connectExitCode -ne 0) {
+                throw "Arc service-principal connection failed (exit $connectExitCode). Check the client secret, tenant and onboarding RBAC permissions. No device-code fallback was attempted."
+            }
+        }
+        finally {
+            $authentication = $null
+            if ($created -and (Test-Path -LiteralPath $authenticationPath)) {
+                Remove-Item -LiteralPath $authenticationPath -Force -ErrorAction Stop
+            }
+        }
+    }
+    else {
+        & $agent @connectArguments --use-device-code | ForEach-Object { Write-Host $_ }
+        if ($LASTEXITCODE -ne 0) { throw 'Arc connection failed. Check device-code sign-in and onboarding permissions.' }
+    }
 }
 $info = (& $agent show --json | Out-String) | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or $info.status -ne 'Connected' -or $info.resourceName -ne $ExpectedName -or

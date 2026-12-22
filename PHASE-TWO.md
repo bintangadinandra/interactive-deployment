@@ -343,6 +343,60 @@ downloads Microsoft's published installer over HTTPS. Existing registrations
 must match the exact tenant/subscription/group/name/region; no disconnect,
 reconnect or identity adoption is attempted automatically.
 
+### Optional Windows service-principal authentication
+
+Device-code sign-in remains the default. For a Windows-only selection, run the
+interactive host step from the current bundle with:
+
+```powershell
+.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 7 -UseServicePrincipal
+```
+
+After `ONBOARD`, enter the Application (client) ID of a customer-approved Entra
+app registration and its client secret **value**, not the Secret ID. The app
+needs **Azure Connected Machine Onboarding** scoped to the destination resource
+group, in the plan's tenant. A separately created managed identity is not this
+credential. The option changes only agent onboarding authentication: the
+operator still authenticates to Azure separately, and existing Windows
+administrator credentials are used for PowerShell Direct.
+
+The host prompts once and sends the credential object only to Windows Arc
+actions over PowerShell Direct. The secret is not added to plans, receipts,
+transfer packets or process arguments. Each target creates an empty temporary
+config, restricts access to the executing Windows identity and SYSTEM before
+writing credentials, and removes it in `finally`. Service-principal connection
+output is not streamed; failures are explicit and never fall back to device
+code. The in-memory host secret is disposed even if receipt writing fails.
+Existing registration scope checks, MSI signature checks and checkpoint-6
+metadata protections are unchanged.
+Forced process/VM termination can prevent temporary-file cleanup; avoid it
+during authentication and have an administrator remove any residual
+`ArcOnboarding-*.json` from the executing account's temp folder if that occurs.
+
+This host-only option is restricted to checkpoint 07, Windows participants and
+client secrets. It rejects RHEL selections explicitly; it does not change the
+existing Linux/device-code flow or provide certificate authentication.
+
+For an already published/pinned Run Command bundle, update the checkout and
+prepare a new request on the operator side:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 7 -UseRunCommandTransfer -SkipArcProbe -RefreshHostStep
+```
+
+Run the host command above from the **newly printed** bundle folder, then collect
+the result with the same operator command **without `-RefreshHostStep`**.
+The refresh preserves checkpoint 06 but invalidates later acceptance.
+With manual/Blob transfers, likewise prepare and transfer the fresh bundle
+using that method. No credential is supplied to the Cloud Shell entry point.
+
+Use the customer's approved identity and credential policies; this method does
+not disable Conditional Access or change RBAC automatically. Microsoft documents
+the [authentication methods](https://learn.microsoft.com/en-us/azure/azure-arc/servers/azcmagent-authentication)
+and [service-principal onboarding](https://learn.microsoft.com/en-us/azure/azure-arc/servers/onboard-service-principal).
+
+### Resource regions and verification
+
 The host and selected non-SQL guests use the configured primary region. New SQL
 guest Arc plans default to **Malaysia West** (`malaysiawest`). Existing bundles
 retain their saved region, including the original Southeast Asia design.

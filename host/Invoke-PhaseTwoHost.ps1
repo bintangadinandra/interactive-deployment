@@ -4,9 +4,11 @@ param(
     [string]$PlanPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'plan.json'),
     [ValidateSet('All', 'SQL', 'RHEL')][string]$Workload = 'All',
     [ValidateSet('EnterpriseCore', 'Developer')][string]$SqlEdition = 'EnterpriseCore',
+    [switch]$UseServicePrincipal,
     [ValidateRange(30, 900)][int]$Seconds = 240
 )
 $ErrorActionPreference = 'Stop'
+if ($UseServicePrincipal -and $Checkpoint -ne 7) { throw '-UseServicePrincipal applies only to host checkpoint 7.' }
 $bundle = Split-Path -Parent $PSScriptRoot
 . "$bundle\shared\Common.ps1"
 . "$bundle\shared\PhaseTwo.ps1"
@@ -42,6 +44,8 @@ if ($Checkpoint -eq 8 -and (Test-Path -LiteralPath $receiptPath)) {
     }
 }
 $credentials = @{}
+$servicePrincipalCredential = $null
+$servicePrincipalSecret = $null
 function Get-PhaseTwoCredential([string]$Machine) {
     if (-not $credentials.ContainsKey($Machine)) {
         $credentials[$Machine] = Get-Credential -UserName labadmin -Message "Existing password for $Machine (not stored)"
@@ -57,6 +61,7 @@ function Invoke-WindowsAction([string]$Machine, [string]$Action) {
     }
     $location = if ($Machine -eq 'SQL2019-GUEST') { $plan.sqlArcRegion } else { $plan.region }
     $arguments = @($Action, $Machine, $ip, $plan.subscriptionId, $plan.tenantId, $plan.resourceGroup, $location, $plan.resourcePrefix)
+    if ($Action -eq 'Arc' -and $servicePrincipalCredential) { $arguments += $servicePrincipalCredential }
     if ($Machine -eq $plan.hostName) {
         & "$PSScriptRoot\PhaseTwoWindows.ps1" @arguments
     }
@@ -174,7 +179,18 @@ try {
         7 {
             $previous = Get-Content -LiteralPath (Join-Path $results '6.json') -Raw | ConvertFrom-Json
             Assert-PhaseTwoReceipt $previous $plan 6
-            if ((Read-Host 'Type ONBOARD to install/connect selected Arc agents using interactive device-code sign-in') -cne 'ONBOARD') { throw 'Onboarding not approved.' }
+            if ($UseServicePrincipal -and 'RHEL94-GUEST' -in @(Get-PhaseTwoMachines $plan)) {
+                throw '-UseServicePrincipal currently supports Windows participants only. Keep the existing device-code flow for RHEL or onboard it separately using an approved method.'
+            }
+            $authentication = if ($UseServicePrincipal) { 'an approved service principal' } else { 'interactive device-code sign-in' }
+            if ((Read-Host "Type ONBOARD to install/connect selected Arc agents using $authentication") -cne 'ONBOARD') { throw 'Onboarding not approved.' }
+            if ($UseServicePrincipal) {
+                $clientId = ([string](Read-Host 'Service principal Application (client) ID, not a managed identity')).Trim()
+                if (-not (Test-DeploymentInput subscriptionId $clientId)) { throw 'Service principal Application (client) ID must be a GUID.' }
+                $servicePrincipalSecret = Read-Host 'Service principal client secret VALUE (not Secret ID; not stored in the bundle)' -AsSecureString
+                if (-not $servicePrincipalSecret -or $servicePrincipalSecret.Length -eq 0) { throw 'A non-empty service principal client secret is required.' }
+                $servicePrincipalCredential = New-Object Management.Automation.PSCredential($clientId, $servicePrincipalSecret)
+            }
             foreach ($machine in (Get-PhaseTwoMachines $plan | Where-Object { $_ -ne 'RHEL94-GUEST' })) { Invoke-WindowsAction $machine Prepare }
             if ('RHEL94-GUEST' -in @(Get-PhaseTwoMachines $plan)) { Invoke-LinuxAction Prepare }
             foreach ($machine in (Get-PhaseTwoMachines $plan | Where-Object { $_ -ne 'RHEL94-GUEST' })) { Invoke-WindowsAction $machine Arc }
@@ -260,8 +276,9 @@ catch {
     throw
 }
 finally {
-    Write-DeploymentJson -Path $receiptPath -Value $receipt
+    if ($servicePrincipalSecret) { $servicePrincipalSecret.Dispose() }
     foreach ($credential in $credentials.Values) { $credential.Password.Dispose() }
+    Write-DeploymentJson -Path $receiptPath -Value $receipt
     Write-Host "Receipt: $receiptPath. Copy only this result file back to your PC bundle\results folder, then rerun the local checkpoint."
     Write-Host "For Blob transfers, instead use your bootstrap Sync-DeploymentBundle.ps1 -Mode Upload -Checkpoint $Checkpoint -PlanPath `"$bundle\plan.json`" -StorageAccount <published account>, then rerun the local checkpoint with -UseBlobTransfer."
     Write-Host 'For Run Command transfers, leave this receipt in place and rerun the local checkpoint with -UseRunCommandTransfer; no manual copy or Upload is needed.'
