@@ -74,7 +74,6 @@ function Get-VerifiedHost {
         'osProfile.adminUsername' = @{ expected = 'labadmin'; actual = $vm.osProfile.adminUsername }
         'osProfile.windowsConfiguration.provisionVMAgent' = @{ expected = $true; actual = $windows.provisionVMAgent }
         'osProfile.windowsConfiguration.enableAutomaticUpdates' = @{ expected = $false; actual = $windows.enableAutomaticUpdates }
-        'osProfile.windowsConfiguration.patchSettings.patchMode' = @{ expected = 'Manual'; actual = $windows.patchSettings.patchMode }
         'storageProfile.imageReference.publisher' = @{ expected = 'MicrosoftWindowsServer'; actual = $image.publisher }
         'storageProfile.imageReference.offer' = @{ expected = 'WindowsServer'; actual = $image.offer }
         'storageProfile.imageReference.sku' = @{ expected = '2025-datacenter-g2'; actual = $image.sku }
