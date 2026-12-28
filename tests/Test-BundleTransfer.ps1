@@ -501,6 +501,59 @@ try {
             (Get-BundleTransferHash (Join-Path $script:runTransfer.bundlePath 'results\6.json'))) 'Receipt bytes changed.'
         Assert (@($script:runCommandRequests | Select-Object -Skip $before | Where-Object operation -ceq 'Read').Count -gt 2) 'Large receipt was not chunked.'
     }
+    Test 'Checkpoint ten SQL samples and new asset survive existing Blob and Run Command transfers' {
+        $next = $plan | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        $next.requests | Add-Member '10' ('f' * 32)
+        $assetPath = Join-Path $bundle 'host\assets\Measure-LabSqlLatency.ps1'
+        $originalAsset = [IO.File]::ReadAllBytes($assetPath)
+        Copy-Item -LiteralPath (Join-Path $root 'assets\Measure-LabSqlLatency.ps1') -Destination $assetPath -Force
+        Write-DeploymentJson (Join-Path $bundle 'plan.json') $next
+        try {
+            $pin = Publish-BundleTransfer $next 10 $bundle $accountName $work
+            $hostTen = Download-BundleTransfer $next 10 $accountName $pin.manifestHash $downloads
+            Assert ((Get-BundleTransferHash (Join-Path $hostTen 'host\assets\Measure-LabSqlLatency.ps1')) -ceq
+                (Get-BundleTransferHash $assetPath)) 'New measurement asset omitted or changed by Blob packaging.'
+            $receipt = New-TestReceipt
+            $receipt.checkpoint = 10; $receipt.requestId = $next.requests.'10'
+            $receipt | Add-Member seconds 60
+            $receipt | Add-Member startedUtc ([datetime]::UtcNow.ToString('o'))
+            $samples = @()
+            foreach ($phase in 'Baseline','Contention','Recovery') {
+                foreach ($i in 1..20) {
+                    $samples += [pscustomobject]@{
+                        phase = $phase; timestampUtc = [datetime]::UtcNow.ToString('o')
+                        completedUtc = [datetime]::UtcNow.ToString('o'); elapsedMs = 12.345
+                        timeoutSeconds = 5; status = 'Completed'; error = $null
+                    }
+                }
+            }
+            $receipt | Add-Member sqlLatency ([pscustomobject]@{
+                synthetic = $true; database = 'OrdersDemo'; warmupCount = 2; samples = $samples
+                errors = @(); comparison = 'No material increase observed.'
+                summaries = @([pscustomobject]@{ phase = 'Baseline'; count = 20; meanMs = 12.345; medianMs = 12.345; p95Ms = 12.345 })
+            })
+            $remoteReceipt = Join-Path $hostTen 'results\10.json'
+            Write-DeploymentJson $remoteReceipt $receipt
+            Send-BundleTransferReceipt $next 10 $hostTen $accountName $pin.manifestHash $work | Out-Null
+            $received = Receive-BundleTransferReceipt $next 10 $bundle $accountName $pin.manifestHash $work
+            Assert ((Get-BundleTransferHash $received) -ceq (Get-BundleTransferHash $remoteReceipt)) 'Blob receipt dropped structured SQL results.'
+            $runTen = Sync-RunCommandBundleTransfer $next 10 $bundle $root $runWork
+            Assert ((Get-BundleTransferHash (Join-Path $runTen.bundlePath 'host\assets\Measure-LabSqlLatency.ps1')) -ceq
+                (Get-BundleTransferHash $assetPath)) 'Run Command omitted the measurement asset.'
+            Write-DeploymentJson (Join-Path $runTen.bundlePath 'results\10.json') $receipt
+            $before = $script:runCommandRequests.Count
+            $received = Sync-RunCommandBundleTransfer $next 10 $bundle $root $runWork
+            $localReceipt = Join-Path $bundle 'results\10.json'
+            Assert ($received.status -ceq 'Received' -and (Get-BundleTransferHash $localReceipt) -ceq (Get-BundleTransferHash $remoteReceipt)) 'Run Command changed measured receipt bytes.'
+            Assert (@($script:runCommandRequests | Select-Object -Skip $before | Where-Object operation -ceq 'Read').Count -gt 2) 'Measured receipt did not exercise bounded chunk collection.'
+            $decoded = Get-Content $localReceipt -Raw | ConvertFrom-Json
+            Assert ($decoded.sqlLatency.samples.Count -eq 60 -and $decoded.sqlLatency.summaries[0].medianMs -eq 12.345) 'SQL sample shape did not survive result decoding.'
+        }
+        finally {
+            Write-DeploymentJson (Join-Path $bundle 'plan.json') $plan
+            [IO.File]::WriteAllBytes($assetPath, $originalAsset)
+        }
+    }
     Test 'Run Command errors and invalid receipts preserve the last good local result' {
         $destination = Join-Path $bundle 'results\6.json'
         $remote = Join-Path $script:runTransfer.bundlePath 'results\6.json'

@@ -550,7 +550,7 @@ monitoring and an E8 host with eight actual logical processors. D16 is refused.
   before and after the scene. No switch to `CpuOnly` is needed.
 
 In either mode, WIN2019, WIN2022 and WIN2025 run four bounded workers each:
-12 competing guest vCPUs on 8 host processors. `SQL2019-GUEST` receives no
+12 competing guest vCPUs on 8 host processors. By default, `SQL2019-GUEST` receives no
 artificial load. In CPU-only mode it is a passive Windows observer, so this
 demonstrates CPU/scheduling contention, **not SQL query or Linux HTTP latency**.
 
@@ -572,6 +572,30 @@ Review and approve `LOAD`. After host completion, **Cloud Shell:**
 ```powershell
 .\Start-Deployment.ps1 -Checkpoint 10 -UseRunCommandTransfer
 ```
+
+**Optional Full-only SQL benchmark:** prepare an updated bundle in **Cloud Shell**:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 10 -RefreshHostStep -UseRunCommandTransfer
+```
+
+Then, in the newly printed folder on the **host**, instead of the default command:
+
+```powershell
+.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 10 -Seconds 60 -MeasureSqlLatency
+```
+
+Uses existing `labadmin` integrated authentication and `OrdersDemo`; no SQL setup
+or monitoring changes. Two warm-ups are excluded, followed by quiet baseline,
+samples during verified neighbouring CPU load, then recovery after cleanup.
+The same connection runs a read-only synthetic 100,000-integer hash query with
+`MAXDOP 1`: at most 20 queries per phase, 10-second baseline/recovery budgets,
+and at most 5 seconds per query. Prompts are not query timing. Live actual
+milliseconds, UTC samples and mean/median/p95 are also saved in `results\10.json`;
+collect it with the same Cloud Shell command above. No new workbook/DCR.
+This is not customer-query performance and does not guarantee slowdown:
+**No material increase observed** is valid; timeouts/errors fail explicitly.
+The switch is rejected in `CpuOnly` and outside host checkpoint 10.
 
 This proves bounded execution and cleanup, not that any particular contention
 or alert threshold was reached. See the [full CPU-scene requirements](PHASE-TWO.md#10-optional-bounded-contention-demonstration).

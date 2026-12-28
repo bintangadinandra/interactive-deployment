@@ -112,11 +112,11 @@ function Start-Process {
     }
     Assert ($FilePath -eq 'powershell.exe') 'Unexpected worker executable.'
     $global:PhaseTwoHostTest.started++
-    return @{ Id = $global:PhaseTwoHostTest.started; StartTime = [datetime]'2026-01-01T00:00:00Z' }
+    return @{ Id = $global:PhaseTwoHostTest.started; StartTime = $(if ($global:PhaseTwoHostTest.workerTime) { $global:PhaseTwoHostTest.workerTime } else { [datetime]'2026-01-01T00:00:00Z' }) }
 }
 function Get-Process {
     param($Id, $ErrorAction)
-    return @{ Id = $Id; ProcessName = 'powershell'; StartTime = $(if ($global:PhaseTwoHostTest.reusedPid) { [datetime]'2026-01-02T00:00:00Z' } else { [datetime]'2026-01-01T00:00:00Z' }) }
+    return @{ Id = $Id; ProcessName = 'powershell'; StartTime = $(if ($global:PhaseTwoHostTest.reusedPid) { [datetime]'2026-01-02T00:00:00Z' } elseif ($global:PhaseTwoHostTest.workerTime) { $global:PhaseTwoHostTest.workerTime } else { [datetime]'2026-01-01T00:00:00Z' }) }
 }
 function Stop-Process {
     param($Id, [switch]$Force, $ErrorAction)
@@ -136,7 +136,7 @@ function Invoke-Command {
     & $ScriptBlock @ArgumentList
 }
 function Get-Service { param($Name, $ErrorAction); if ($global:PhaseTwoHostTest.sqlInstalled) { return @{ Status = 'Running' } } }
-$fixture = Join-Path ([IO.Path]::GetTempPath()) ('hv-phase-two-host-' + [guid]::NewGuid().ToString('N'))
+$fixture = Join-Path $root ('.hv-phase-two-host-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path "$fixture\assets" -Force | Out-Null
 Copy-Item -LiteralPath "$root\host\PhaseTwoSql.ps1" -Destination $fixture
 Copy-Item -LiteralPath "$root\assets\guest-sql.ps1" -Destination "$fixture\assets"
@@ -732,6 +732,7 @@ namespace ArcMonitor {
                     $global:PhaseTwoHostTest.serviceChecks = 0; $global:PhaseTwoHostTest.linuxChecks = 0
                     & $scene -PSScriptRoot $fixture
                     Assert ($receipt.seconds -eq 30 -and $receipt.startedUtc -and $receipt.workloadMode -eq $mode) 'Scene lost its mode or bounded observation window.'
+                    Assert (-not $receipt.ContainsKey('sqlLatency')) 'Default path introduced SQL measurement results.'
                     Assert ($global:PhaseTwoHostTest.started -eq 12 -and $global:PhaseTwoHostTest.stopped.Count -eq 12) 'Wrong bounded worker/cleanup count.'
                     Assert ($global:PhaseTwoHostTest.observerChecks -eq 2) 'Passive observer was not checked before and after the load.'
                     if ($mode -eq 'CpuOnly') {
@@ -779,6 +780,192 @@ namespace ArcMonitor {
         & $cpu -ExpectedHostName vm-demo -Seconds 30
         Assert ($global:PhaseTwoHostTest.stopped.Count -eq 0) 'Reused PIDs were killed.'
         $global:PhaseTwoHostTest.reusedPid = $false
+    }
+    Test 'SQL latency switch rejects other checkpoints and CpuOnly before starting workers' {
+        Assert-Throws { & "$root\host\Invoke-PhaseTwoHost.ps1" -Checkpoint 8 -MeasureSqlLatency } 'only to host checkpoint 10'
+        & {
+            $guard = $ast.Find({
+                param($node)
+                $node -is [Management.Automation.Language.IfStatementAst] -and
+                $node.Extent.Text -match 'MeasureSqlLatency -and \(Get-PhaseTwoWorkloadMode'
+            }, $true)
+            $MeasureSqlLatency = $true
+            $plan = @{ workloadMode = 'CpuOnly' }
+            Assert-Throws { & ([scriptblock]::Create($guard.Extent.Text)) } 'not supported in CpuOnly'
+            $plan.workloadMode = 'Full'
+            & ([scriptblock]::Create($guard.Extent.Text))
+        }
+    }
+    Test 'Load callback runs after twelve verified workers and consumes remaining hold time' {
+        & {
+            $state = @{ calls = 0; sleeps = @() }
+            function Start-Sleep { param($Seconds); $state.sleeps += $Seconds }
+            $global:PhaseTwoHostTest.workerTime = [datetime]::UtcNow
+            $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+            & $cpu -ExpectedHostName vm-demo -Seconds 30 -LoadStarted {
+                param([datetime]$DeadlineUtc)
+                Assert ($global:PhaseTwoHostTest.started -eq 12 -and $global:PhaseTwoHostTest.stopped.Count -eq 0) 'Callback did not align with actual neighbouring load.'
+                Assert ($DeadlineUtc -gt [datetime]::UtcNow -and $DeadlineUtc -lt $global:PhaseTwoHostTest.workerTime.AddSeconds(30)) 'Deadline exceeds verified worker lifetime.'
+                $state.calls++
+                # Simulate callback time consumption without any real sleep.
+                Set-Variable -Name holdDeadline -Scope 1 -Value ([datetime]::UtcNow.AddSeconds(3))
+            }
+            Assert ($state.calls -eq 1 -and $state.sleeps.Count -eq 1 -and $state.sleeps[0] -le 3) 'Callback added another full Seconds hold.'
+            Assert ($global:PhaseTwoHostTest.stopped.Count -eq 12) 'Callback bypassed exact worker cleanup.'
+            $global:PhaseTwoHostTest.workerTime = $null
+        }
+    }
+    Test 'Callback query failure and partial worker startup both clean recorded PIDs' {
+        & {
+            $global:PhaseTwoHostTest.workerTime = [datetime]::UtcNow
+            $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+            Assert-Throws { & $cpu -ExpectedHostName vm-demo -Seconds 30 -LoadStarted { throw 'SQL Contention query failed (timeout 5s).' } } 'SQL Contention query failed'
+            Assert ($global:PhaseTwoHostTest.stopped.Count -eq 12) 'SQL callback exception leaked workers.'
+            $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+            function Start-Process {
+                param($FilePath, $ArgumentList, $WindowStyle, [switch]$PassThru)
+                if ($global:PhaseTwoHostTest.started -eq 5) { throw 'Mock partial startup failure' }
+                $global:PhaseTwoHostTest.started++
+                @{ Id = $global:PhaseTwoHostTest.started; StartTime = $global:PhaseTwoHostTest.workerTime }
+            }
+            Assert-Throws { & $cpu -ExpectedHostName vm-demo -Seconds 30 -LoadStarted { throw 'Unexpected callback' } } 'partial startup failure'
+            Assert ($global:PhaseTwoHostTest.stopped.Count -eq 5) 'Partial remote startup lost already-emitted worker records.'
+            $global:PhaseTwoHostTest.workerTime = $null
+        }
+    }
+    Test 'Expired or mismatched neighbouring workers never invoke the sampling callback' {
+        $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+        Assert-Throws { & $cpu -ExpectedHostName vm-demo -Seconds 30 -LoadStarted { throw 'Unexpected callback' } } 'Insufficient verified neighbouring load'
+        Assert ($global:PhaseTwoHostTest.stopped.Count -eq 12) 'Expired load window bypassed cleanup.'
+        $global:PhaseTwoHostTest.workerTime = [datetime]::UtcNow
+        $global:PhaseTwoHostTest.reusedPid = $true
+        Assert-Throws { & $cpu -ExpectedHostName vm-demo -Seconds 30 -LoadStarted { throw 'Unexpected callback' } } 'no longer matches'
+        $global:PhaseTwoHostTest.workerTime = $null; $global:PhaseTwoHostTest.reusedPid = $false
+    }
+    Test 'Opt-in host phases align baseline, live contention and recovery and retain failed receipt data' {
+        & {
+            $switch = $ast.Find({ param($node) $node -is [Management.Automation.Language.SwitchStatementAst] -and $node.Condition.Extent.Text -eq '$Checkpoint' }, $true)
+            $clause = $switch.Clauses | Where-Object { $_.Item1.Extent.Text -eq '10' }
+            $scene = [scriptblock]::Create("param(`$PSScriptRoot)`n" + (($clause.Item2.Statements | ForEach-Object { $_.Extent.Text }) -join "`n"))
+            $MeasureSqlLatency = $true; $Seconds = 30
+            $state = @{ phases = @(); fail = $false; closed = 0; snapshots = 0 }
+            $plan = [pscustomobject]@{
+                hostName = 'vm-demo'; hostVmSize = 'Standard_E8s_v6'; workloadMode = 'Full'
+                selectionRevision = ('a' * 32)
+                monitoringVerifiedUtc = [datetime]::UtcNow.ToString('o')
+                guests = @('WIN2019-GUEST','WIN2022-GUEST','WIN2025-GUEST-01','SQL2019-GUEST')
+            }
+            function Get-CimInstance { param($ClassName); @{ NumberOfLogicalProcessors = 8 } }
+            function Get-PhaseTwoCredential { param($Machine); Get-Credential -UserName labadmin }
+            function New-PSSession { param($VMName, $Credential); 'OfflineSqlSession' }
+            function Remove-PSSession { param($Session); $state.closed++ }
+            function Read-Host { param($Prompt); 'LOAD' }
+            function Invoke-Command {
+                param($VMName, $Credential, $ArgumentList, $ScriptBlock, $Session)
+                if (-not $Session) { & $ScriptBlock @ArgumentList }
+            }
+            function Initialize-LabSqlLatency { param($Session); $state.phases += 'Warmup' }
+            function Invoke-LabSqlLatencyPhase {
+                param($Session, $Phase, $DeadlineUtc)
+                $state.phases += $Phase
+                if ($Phase -eq 'Baseline') { Assert ($global:PhaseTwoHostTest.started -eq 0) 'Baseline sampled during load.' }
+                if ($Phase -eq 'Contention') {
+                    Assert ($global:PhaseTwoHostTest.started -eq 12 -and $global:PhaseTwoHostTest.stopped.Count -eq 0 -and $DeadlineUtc -gt [datetime]::UtcNow) 'Contention not aligned with actual live worker window.'
+                    if ($state.fail) { throw 'Offline SQL timeout' }
+                }
+                if ($Phase -eq 'Recovery') { Assert ($global:PhaseTwoHostTest.stopped.Count -eq 12) 'Recovery started before worker cleanup.' }
+            }
+            function Complete-LabSqlLatency {
+                param($Session)
+                $state.snapshots++
+                [pscustomobject]@{ synthetic = $true; errors = @($(if ($state.fail) { 'Offline SQL timeout' })) }
+            }
+            $receipt = @{}
+            $global:PhaseTwoHostTest.workerTime = [datetime]::UtcNow
+            $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+            & $scene -PSScriptRoot $fixture
+            Assert (($state.phases -join ',') -eq 'Warmup,Baseline,Contention,Recovery' -and $receipt.sqlLatency.synthetic) 'Host lost phase order or structured result.'
+            $state.fail = $true; $state.phases = @(); $receipt = @{}
+            $global:PhaseTwoHostTest.workerTime = [datetime]::UtcNow
+            $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+            Assert-Throws { & $scene -PSScriptRoot $fixture } 'Offline SQL timeout'
+            Assert (($state.phases -join ',') -eq 'Warmup,Baseline,Contention' -and $receipt.sqlLatency.errors.Count -eq 1) 'Failed scene claimed recovery or dropped partial result.'
+            Assert ($global:PhaseTwoHostTest.stopped.Count -eq 12 -and $state.closed -eq 2 -and $state.snapshots -eq 2) 'Failure leaked workers or SQL session.'
+            $global:PhaseTwoHostTest.workerTime = $null
+        }
+    }
+    Test 'Guest sampler uses one bounded query and connection, excludes warmup and disposes after timeout' {
+        & {
+            . "$root\assets\Measure-LabSqlLatency.ps1"
+            $mock = @{ calls = 0; opens = 0; disposed = 0; fail = $false; timeouts = @(); queries = @() }
+            $command = [pscustomobject]@{ CommandText = ''; CommandTimeout = 0 }
+            $command | Add-Member ScriptMethod ExecuteScalar {
+                $mock.calls++; $mock.timeouts += $this.CommandTimeout; $mock.queries += $this.CommandText
+                if ($mock.fail) { throw 'Offline SQL execution timeout' }
+                return 42
+            }
+            $command | Add-Member ScriptMethod Dispose { $mock.disposed++ }
+            $connection = [pscustomobject]@{}
+            $connection | Add-Member ScriptMethod Open { $mock.opens++ }
+            $connection | Add-Member ScriptMethod CreateCommand { return $command }
+            $connection | Add-Member ScriptMethod Dispose { $mock.disposed++ }
+            function New-Object {
+                param($TypeName, $ArgumentList)
+                Assert ($TypeName -eq 'Data.SqlClient.SqlConnection' -and $ArgumentList -like '*Database=OrdersDemo;Integrated Security=true;*Connect Timeout=5') 'Sampler changed SQL authentication/database or removed connection timeout.'
+                return $connection
+            }
+            function Invoke-Command { param($Session, $ArgumentList, $ScriptBlock); & $ScriptBlock @ArgumentList }
+            $name = $env:COMPUTERNAME
+            try {
+                $env:COMPUTERNAME = 'SQL2019-GUEST'
+                Initialize-LabSqlLatency -Session offline
+                foreach ($phase in 'Baseline','Contention','Recovery') { Invoke-LabSqlLatencyPhase -Session offline -Phase $phase }
+                $result = Complete-LabSqlLatency -Session offline
+                Assert ($mock.opens -eq 1 -and $mock.calls -eq 62 -and $mock.disposed -eq 2) 'Sampler reopened connection, repeated warmup, exceeded counts or leaked SQL resources.'
+                Assert ($result.warmupCount -eq 2 -and $result.samples.Count -eq 60 -and @($result.samples | Where-Object phase -eq 'Warmup').Count -eq 0) 'Warmup contaminated measured samples.'
+                Assert (@($mock.queries | Select-Object -Unique).Count -eq 1 -and $mock.queries[0] -match 'MAXDOP 1' -and @($mock.timeouts | Where-Object { $_ -lt 1 -or $_ -gt 5 }).Count -eq 0) 'Query or bounded timeout changed across phases.'
+                $sample = $result.samples[0]
+                Assert ($sample.elapsedMs -ge 0 -and $sample.timestampUtc.EndsWith('Z') -and $sample.completedUtc.EndsWith('Z') -and $sample.deadlineUtc.EndsWith('Z') -and $sample.status -eq 'Completed') 'Sample lost guest elapsed time/UTC/deadline/status.'
+                Assert ($result.summaries.Count -eq 3 -and @($result.summaries | Where-Object successCount -ne 20).Count -eq 0) 'Wrong summary counts.'
+                $null = $result | ConvertTo-Json -Depth 30 | ConvertFrom-Json
+                Initialize-LabSqlLatency -Session offline
+                $before = $mock.calls
+                Assert-Throws { Invoke-LabSqlLatencyPhase -Session offline -Phase Contention -DeadlineUtc ([datetime]::UtcNow.AddSeconds(-1)) } 'Insufficient bounded time'
+                Assert ($mock.calls -eq $before) 'Expired load window still executed SQL.'
+                $mock.fail = $true
+                Assert-Throws { Invoke-LabSqlLatencyPhase -Session offline -Phase Baseline } 'timeout'
+                $failed = Complete-LabSqlLatency -Session offline
+                Assert ($failed.samples.Count -eq 1 -and $failed.samples[0].status -eq 'Failed' -and $failed.errors.Count -eq 2 -and $failed.summaries[0].failedCount -eq 1) 'Timeout or insufficient load window lost explicit error or became successful latency.'
+                Assert ($failed.comparison -like 'Incomplete*' -and $mock.disposed -eq 4 -and $null -eq $global:LabSqlLatencyBenchmark) 'Failure claimed comparison or leaked connection.'
+                Assert-Throws { Initialize-LabSqlLatency -Session offline } 'Warmup query failed'
+                $failedWarmup = Complete-LabSqlLatency -Session offline
+                Assert ($failedWarmup.samples.Count -eq 0 -and $failedWarmup.warmupCount -eq 0 -and $failedWarmup.errors[0].phase -eq 'Warmup' -and $mock.disposed -eq 6) 'Failed warmup contaminated samples or leaked the SQL connection.'
+            }
+            finally { $env:COMPUTERNAME = $name; $global:LabSqlLatencyBenchmark = $null }
+        }
+    }
+    Test 'Phase summaries use median and nearest-rank p95 and do not guarantee slowdown' {
+        & {
+            . "$root\assets\Measure-LabSqlLatency.ps1"
+            $samples = @()
+            foreach ($row in @(
+                @{ phase = 'Baseline'; values = @(10,20,30,40) },
+                @{ phase = 'Contention'; values = @(9,20,30,40) },
+                @{ phase = 'Recovery'; values = @(8,16,24) }
+            )) {
+                foreach ($value in $row.values) { $samples += [pscustomobject]@{ phase = $row.phase; elapsedMs = $value; status = 'Completed' } }
+            }
+            function Invoke-Command {
+                param($Session, $ScriptBlock)
+                [pscustomobject]@{ samples = $samples; errors = @() }
+            }
+            $result = Complete-LabSqlLatency -Session offline
+            Assert ($result.summaries[0].meanMs -eq 25 -and $result.summaries[0].medianMs -eq 25 -and $result.summaries[0].p95Ms -eq 40 -and $result.summaries[2].medianMs -eq 16) 'Incorrect phase statistics.'
+            Assert ($result.comparison -like 'No material increase observed*' -and $result.medianChangeMs.contention -eq 0 -and $result.medianChangeMs.recovery -eq -9) 'Flat latency reported success-shaped slowdown or lost saved comparisons.'
+            foreach ($sample in $samples | Where-Object phase -eq 'Contention') { $sample.elapsedMs += 100 }
+            $result = Complete-LabSqlLatency -Session offline
+            Assert ($result.comparison -like 'Measured contention median increased*does not guarantee*') 'Actual increase lost caveat.'
+        }
     }
     Test 'CPU cleanup failure is explicit rather than a Completed-shaped result' {
         $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.cleanupFails = $true

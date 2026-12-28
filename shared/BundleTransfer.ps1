@@ -9,6 +9,7 @@ function Get-BundleTransferFiles {
         'host/assets/guest-sql.ps1', 'host/assets/Install-LabSql2019.ps1',
         'host/assets/Install-LabSqlMemoryCollector.ps1', 'host/assets/memory-collector.ps1',
         'host/assets/Start-LabCpuScene.ps1', 'host/assets/install-rhel-observers.sh',
+        'host/assets/Measure-LabSqlLatency.ps1',
         'host/assets/hv-storage-collector.py', 'host/assets/hv-storage-collector.service'
     )
 }

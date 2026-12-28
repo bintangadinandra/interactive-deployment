@@ -1,7 +1,7 @@
 # OFFLINE ONLY. Azure calls are mocked; all generated state stays in a disposable fixture.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$fixture = Join-Path ([IO.Path]::GetTempPath()) ('hv-phase-two-' + [guid]::NewGuid().ToString('N'))
+$fixture = Join-Path $root ('.hv-phase-two-' + [guid]::NewGuid().ToString('N'))
 $deployment = Join-Path $fixture 'interactive-deployment'
 New-Item -ItemType Directory -Path $deployment -Force | Out-Null
 foreach ($directory in 'shared', 'checkpoints', 'host', 'assets') {
@@ -262,7 +262,7 @@ try {
         & $script -Configuration $configuration -Checkpoint 6
         Assert ((Get-Content "$phase\6-state.json" -Raw | ConvertFrom-Json).status -eq 'AwaitingHost') 'Expected AwaitingHost.'
         foreach ($asset in 'guest-sql.ps1', 'Install-LabSql2019.ps1', 'Install-LabSqlMemoryCollector.ps1', 'memory-collector.ps1',
-            'Start-LabCpuScene.ps1', 'install-rhel-observers.sh', 'storage\hv-storage-collector.py', 'storage\hv-storage-collector.service') {
+            'Start-LabCpuScene.ps1', 'Measure-LabSqlLatency.ps1', 'install-rhel-observers.sh', 'storage\hv-storage-collector.py', 'storage\hv-storage-collector.service') {
             $destination = Join-Path "$bundle\host\assets" (Split-Path -Leaf $asset)
             Assert (Test-Path -LiteralPath $destination -PathType Leaf) "Bundle asset missing: $asset."
             $expected = [IO.File]::ReadAllText((Join-Path "$deployment\assets" $asset))

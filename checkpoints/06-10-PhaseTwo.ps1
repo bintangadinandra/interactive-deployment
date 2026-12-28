@@ -177,7 +177,7 @@ try {
     }
     $assets = Join-Path $root 'assets'
     foreach ($file in 'guest-sql.ps1', 'Install-LabSql2019.ps1', 'Install-LabSqlMemoryCollector.ps1', 'memory-collector.ps1',
-        'Start-LabCpuScene.ps1', 'install-rhel-observers.sh', 'storage\hv-storage-collector.py', 'storage\hv-storage-collector.service') {
+        'Start-LabCpuScene.ps1', 'Measure-LabSqlLatency.ps1', 'install-rhel-observers.sh', 'storage\hv-storage-collector.py', 'storage\hv-storage-collector.service') {
         Copy-Item -LiteralPath (Join-Path $assets $file) -Destination (Join-Path $bundle 'host\assets') -Force
     }
     foreach ($linuxFile in Get-ChildItem (Join-Path $bundle 'host') -Recurse -File | Where-Object { $_.Extension -in '.sh', '.py', '.service' }) {

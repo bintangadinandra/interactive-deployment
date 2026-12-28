@@ -681,6 +681,48 @@ window. Completion means the bounded scene ran and cleanup checks passed,
 **not** that a particular CPU-wait or response-time threshold was achieved.
 Compare the recorded UTC window with a quiet baseline in the workbook.
 
+### Opt-in measured SQL latency (Full only)
+
+Prepare a fresh request locally (add your normal transfer switch, such as
+`-UseRunCommandTransfer`, if used), then copy/download the printed bundle:
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 10 -RefreshHostStep
+```
+
+Use that **refreshed checkpoint-10 bundle** on the E8 host:
+
+```powershell
+.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 10 -Seconds 60 -MeasureSqlLatency
+```
+
+This switch is rejected outside host checkpoint 10 and in `CpuOnly`. It uses
+the existing `labadmin` PowerShell Direct session and integrated SQL authentication
+in the existing `OrdersDemo` database; no installation, grants, passwords or
+collector settings are changed. The default scene is unchanged when omitted.
+Approve `LOAD`; credential prompts are never timed as query contention.
+
+Two warm-up queries are excluded, then a quiet baseline is sampled before load.
+Contention samples start only after all twelve neighbouring workers have been
+started and their exact identities verified. Sampling stops within their
+conservative remaining load window; recovery starts after worker cleanup.
+The same open connection and fixed read-only synthetic query hash 100,000
+generated integers with `MAXDOP 1` in every phase. This is a synthetic CPU
+benchmark, not customer-query performance. No customer data is read or modified,
+and there are no huge joins or fabricated waits. Each phase collects at most 20 queries,
+baseline/recovery have a 10-second sampling budget, and each query has a timeout
+of at most 5 seconds (shortened near the phase deadline). SQL failures/timeouts,
+missing samples and cleanup failures fail the checkpoint explicitly.
+
+Actual guest-measured milliseconds and UTC timestamps stream to the console.
+`results\10.json` includes `sqlLatency.samples`, errors, warm-up count and
+per-phase counts, mean/median/nearest-rank p95, plus median comparisons. Reuse
+the normal receipt copy, Blob Upload or Run Command collection; there is no
+extra result file, workbook or DCR. A material increase is reported only when
+the contention median exceeds baseline by **both** 1 ms and 10%; otherwise the
+output says **No material increase observed**. A numeric slowdown is not required
+for completion and is never guaranteed. Compare recovery as well as contention.
+
 ## 11: optional alerts and email
 
 After local checkpoint 09 is Completed for the same bundle, run **on your PC**:

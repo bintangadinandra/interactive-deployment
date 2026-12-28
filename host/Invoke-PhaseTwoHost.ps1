@@ -5,14 +5,20 @@ param(
     [ValidateSet('All', 'SQL', 'RHEL')][string]$Workload = 'All',
     [ValidateSet('EnterpriseCore', 'Developer')][string]$SqlEdition = 'EnterpriseCore',
     [switch]$UseServicePrincipal,
+    [switch]$MeasureSqlLatency,
     [ValidateRange(30, 900)][int]$Seconds = 240
 )
 $ErrorActionPreference = 'Stop'
 if ($UseServicePrincipal -and $Checkpoint -ne 7) { throw '-UseServicePrincipal applies only to host checkpoint 7.' }
+if ($MeasureSqlLatency -and $Checkpoint -ne 10) { throw '-MeasureSqlLatency applies only to host checkpoint 10.' }
 $bundle = Split-Path -Parent $PSScriptRoot
 . "$bundle\shared\Common.ps1"
 . "$bundle\shared\PhaseTwo.ps1"
 $plan = Get-Content -LiteralPath $PlanPath -Raw | ConvertFrom-Json
+if ($MeasureSqlLatency -and (Get-PhaseTwoWorkloadMode $plan) -eq 'CpuOnly') {
+    throw '-MeasureSqlLatency is not supported in CpuOnly mode; it requires the existing Full SQL workload.'
+}
+if ($MeasureSqlLatency) { . "$PSScriptRoot\assets\Measure-LabSqlLatency.ps1" }
 if (-not $plan.requests."$Checkpoint") { throw 'First run this checkpoint on your PC and copy the refreshed bundle.' }
 if ($env:COMPUTERNAME -ne $plan.hostName) { throw "Run inside $($plan.hostName), not this computer." }
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -242,6 +248,7 @@ try {
             $logical = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
             if ($plan.hostVmSize -notin 'Standard_E8s_v6', 'Standard_E8s_v7' -or $logical -ne 8) { throw 'This 12-worker scene requires the planned E8 host with eight logical processors. No automatic resize or heavier scene.' }
             $cpuOnly = (Get-PhaseTwoWorkloadMode $plan) -eq 'CpuOnly'
+            if ($MeasureSqlLatency -and $cpuOnly) { throw '-MeasureSqlLatency is not supported in CpuOnly mode.' }
             $hasRhel = 'RHEL94-GUEST' -in @(Get-PhaseTwoMachines $plan)
             $receipt.workloadMode = Get-PhaseTwoWorkloadMode $plan
             $verifyObserver = {
@@ -260,15 +267,30 @@ try {
                 else {
                     if ($hasRhel) {
                         Invoke-LinuxAction VerifyWorkload
-                        Write-Host "Runs four bounded workers on each of three Windows guests for $Seconds seconds. SQL is not loaded; RHEL stays the light victim."
+                        if (-not $MeasureSqlLatency) { Write-Host "Runs four bounded workers on each of three Windows guests for $Seconds seconds. SQL is not loaded; RHEL stays the light victim." }
                     }
                     else {
-                        Write-Host "Runs four bounded workers on each of three Windows guests for $Seconds seconds. SQL stays running as a passive observer; no RHEL is selected."
+                        if (-not $MeasureSqlLatency) { Write-Host "Runs four bounded workers on each of three Windows guests for $Seconds seconds. SQL stays running as a passive observer; no RHEL is selected." }
                     }
                 }
                 if ((Read-Host "Type LOAD to approve CPU contention for $Seconds seconds") -cne 'LOAD') { throw 'CPU scene not approved.' }
                 $receipt.startedUtc = [datetime]::UtcNow.ToString('o')
-                & "$PSScriptRoot\assets\Start-LabCpuScene.ps1" -ExpectedHostName $plan.hostName -Seconds $Seconds
+                if ($MeasureSqlLatency) {
+                    Write-Host 'Opt-in synthetic SQL latency: warm-up excluded, quiet baseline, verified neighbouring load, then recovery. No guaranteed slowdown.'
+                    try {
+                        Initialize-LabSqlLatency -Session $sqlSession
+                        Invoke-LabSqlLatencyPhase -Session $sqlSession -Phase Baseline
+                        & "$PSScriptRoot\assets\Start-LabCpuScene.ps1" -ExpectedHostName $plan.hostName -Seconds $Seconds -LoadStarted {
+                            param([datetime]$DeadlineUtc)
+                            Invoke-LabSqlLatencyPhase -Session $sqlSession -Phase Contention -DeadlineUtc $DeadlineUtc
+                        }
+                        Invoke-LabSqlLatencyPhase -Session $sqlSession -Phase Recovery
+                    }
+                    finally { $receipt.sqlLatency = Complete-LabSqlLatency -Session $sqlSession }
+                }
+                else {
+                    & "$PSScriptRoot\assets\Start-LabCpuScene.ps1" -ExpectedHostName $plan.hostName -Seconds $Seconds
+                }
                 if (-not $cpuOnly -and $hasRhel) { Invoke-LinuxAction VerifyWorkload }
                 Invoke-Command -Session $sqlSession -ScriptBlock $verifyObserver -ArgumentList $cpuOnly
                 $receipt.seconds = $Seconds
