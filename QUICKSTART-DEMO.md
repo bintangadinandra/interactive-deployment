@@ -150,16 +150,19 @@ workload guest, not required for this Windows-only path.
 ```
 
 This builds the **Windows guest**, not the SQL Server engine. For a first SQL
-installation, obtain the SQL Server 2019 ISO **before checkpoint 8**, not before
+installation, obtain a SQL Server 2019 or newer ISO **before checkpoint 8**, not before
 checkpoint 4. Download or copy it separately onto the **host VM**, for example
 under `F:\ISO`; the script bundle transfer does not transfer installation ISOs.
 
 The default requires authorized **Enterprise Core** media. For a non-production
-Developer lab, use Microsoft's SQL Server 2019 downloader, choose
+Developer lab, use Microsoft's SQL Server downloader, choose
 **Download Media > ISO**, and use `-SqlEdition Developer` on the host at
 checkpoint 8. Evaluation media are not supported. See the
 [SQL media download and edition instructions](PHASE-TWO.md#08-configure-workloads).
 An already-installed matching SQL engine does not require the ISO again.
+SQL Server 2022 and 2025 media are also accepted; the guest remains named
+`SQL2019-GUEST`. For 2025, Enterprise Developer and Standard Developer editions
+both use `-SqlEdition Developer`.
 
 **For the CPU-only alternative, build this Windows guest but skip SQL media
 and installation entirely.** Choose `-WorkloadMode CpuOnly` at checkpoint 8

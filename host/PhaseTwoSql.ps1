@@ -50,7 +50,7 @@ foreach ($diskPlan in @(@('E', 'SQLDATA', 64), @('L', 'SQLLOG', 32))) {
 & powercfg.exe /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
 if ($LASTEXITCODE -ne 0) { throw 'Cannot set SQL guest high-performance power plan.' }
 if (-not (Get-Service MSSQLSERVER -ErrorAction SilentlyContinue)) {
-    if (-not (Test-Path -LiteralPath $MediaIso)) { throw "Authorized SQL 2019 $SqlEdition ISO has not been staged in the guest." }
+    if (-not (Test-Path -LiteralPath $MediaIso)) { throw "Authorized SQL Server 2019 or newer $SqlEdition ISO has not been staged in the guest." }
     $mountedHere = $false
     try {
         $image = Get-DiskImage -ImagePath $MediaIso

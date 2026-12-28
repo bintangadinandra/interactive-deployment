@@ -142,7 +142,7 @@ function Install-SqlWorkload {
         }
         $installed = Invoke-Command -Session $session -ScriptBlock { [bool](Get-Service MSSQLSERVER -ErrorAction SilentlyContinue) }
         if (-not $installed) {
-            $media = Read-Host "Full host path to your authorized SQL Server 2019 $SqlEdition ISO"
+            $media = Read-Host "Full host path to your authorized SQL Server 2019 or newer $SqlEdition ISO"
             if ([IO.Path]::GetExtension($media) -ne '.iso' -or -not (Test-Path -LiteralPath $media -PathType Leaf)) { throw 'SQL ISO not found.' }
             $hash = (Get-FileHash -LiteralPath $media -Algorithm SHA256).Hash
             $guestHash = Invoke-Command -Session $session -ScriptBlock {
@@ -212,7 +212,7 @@ try {
                 }
                 break
             }
-            Write-Host "Uses authorized SQL Server 2019 $SqlEdition media and your configured RHEL repositories. SQL licensing is your responsibility. No SQL Arc PAYG enrollment is performed."
+            Write-Host "Uses authorized SQL Server 2019 or newer $SqlEdition media and your configured RHEL repositories. SQL licensing is your responsibility. No SQL Arc PAYG enrollment is performed."
             if ('SQL' -in $workloads -and $SqlEdition -eq 'Developer' -and $Workload -in 'All', 'SQL') {
                 Write-Warning 'Developer Edition is restricted to non-production development/testing. This is not an Enterprise Core licensing demonstration.'
             }

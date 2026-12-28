@@ -6,9 +6,9 @@ function Assert-LabSql2019Edition {
         [int]$Major,
         [ValidateSet('EnterpriseCore', 'Developer')][string]$SqlEdition = 'EnterpriseCore'
     )
-    $pattern = if ($SqlEdition -eq 'Developer') { '^Developer Edition(\s|$)' } else { '^Enterprise Edition: Core-based Licensing(\s|$)' }
-    if ($Major -ne 15 -or $Edition -notmatch $pattern) {
-        throw "Expected SQL Server 2019 $SqlEdition; found '$Edition' (major $Major). No edition conversion or PAYG enrollment is performed."
+    $pattern = if ($SqlEdition -eq 'Developer') { '^(?:(?:Enterprise|Standard) )?Developer Edition(\s|$)' } else { '^Enterprise Edition: Core-based Licensing(\s|$)' }
+    if ($Major -lt 15 -or $Edition -notmatch $pattern) {
+        throw "Expected SQL Server 2019 or newer $SqlEdition; found '$Edition' (major $Major). No edition conversion or PAYG enrollment is performed."
     }
 }
 function Invoke-LabSql {

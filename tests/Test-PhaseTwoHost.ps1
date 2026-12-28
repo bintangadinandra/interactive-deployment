@@ -419,12 +419,18 @@ try {
         Assert-Throws { Wait-LabSqlMemoryCollector -StartedUtc ([datetime]::UtcNow.AddSeconds(-1)) -TimeoutSeconds 0 } 'JSON|Invalid|primitive'
         $global:PhaseTwoHostTest.collectorJson = '{"PhysicalMB":12288}'
     }
-    Test 'Developer is opt-in and SQL 2019 edition/version validation stays strict' {
+    Test 'SQL 2019 and newer are accepted while Developer remains opt-in' {
         Assert-LabSql2019Edition -Edition 'Developer Edition (64-bit)' -Major 15 -SqlEdition Developer
         Assert-LabSql2019Edition -Edition 'Enterprise Edition: Core-based Licensing (64-bit)' -Major 15
-        Assert-Throws { Assert-LabSql2019Edition -Edition 'Developer Edition (64-bit)' -Major 15 } 'Expected SQL Server 2019 EnterpriseCore'
-        Assert-Throws { Assert-LabSql2019Edition -Edition 'Enterprise Evaluation Edition (64-bit)' -Major 15 -SqlEdition Developer } 'Expected SQL Server 2019 Developer'
-        Assert-Throws { Assert-LabSql2019Edition -Edition 'Developer Edition (64-bit)' -Major 16 -SqlEdition Developer } 'major 16'
+        Assert-LabSql2019Edition -Edition 'Developer Edition (64-bit)' -Major 16 -SqlEdition Developer
+        foreach ($edition in 'Enterprise Developer Edition (64-bit)', 'Standard Developer Edition (64-bit)') {
+            Assert-LabSql2019Edition -Edition $edition -Major 17 -SqlEdition Developer
+            Assert-Throws { Assert-LabSql2019Edition -Edition $edition -Major 17 } 'Expected SQL Server 2019 or newer EnterpriseCore'
+        }
+        Assert-LabSql2019Edition -Edition 'Enterprise Edition: Core-based Licensing (64-bit)' -Major 17
+        Assert-Throws { Assert-LabSql2019Edition -Edition 'Developer Edition (64-bit)' -Major 15 } 'Expected SQL Server 2019 or newer EnterpriseCore'
+        Assert-Throws { Assert-LabSql2019Edition -Edition 'Enterprise Evaluation Edition (64-bit)' -Major 17 -SqlEdition Developer } 'Expected SQL Server 2019 or newer Developer'
+        Assert-Throws { Assert-LabSql2019Edition -Edition 'Developer Edition (64-bit)' -Major 14 -SqlEdition Developer } 'major 14'
     }
     Test 'SQL never reformats an unrelated existing E volume' {
         Assert-Throws { & "$fixture\PhaseTwoSql.ps1" } 'No reformat'
@@ -486,16 +492,38 @@ try {
     Test 'SQL installer accepts Developer media only when explicitly selected' {
         $result = & $installer -MediaPath $fixture -SqlEdition Developer
         Assert ($global:PhaseTwoHostTest.sqlSetups -eq 1 -and $result.Edition -eq 'Developer Edition (64-bit)' -and $result.RestartRequired -eq $false) 'Developer install was not validated.'
-        Assert-Throws { & $installer -MediaPath $fixture } 'Expected SQL Server 2019 EnterpriseCore'
+        Assert-Throws { & $installer -MediaPath $fixture } 'Expected SQL Server 2019 or newer EnterpriseCore'
+    }
+    Test 'SQL installer accepts 2022 and 2025 media and reuses an installed 2025 engine' {
+        $before = $global:PhaseTwoHostTest.sqlSetups
+        try {
+            foreach ($version in '16.0.1000.6', '17.0.1000.7') {
+                $global:PhaseTwoHostTest.sqlSetupProductVersion = $version
+                $global:PhaseTwoHostTest.sqlMajor = ([version]$version).Major
+                $global:PhaseTwoHostTest.sqlEdition = if ($global:PhaseTwoHostTest.sqlMajor -eq 17) { 'Enterprise Developer Edition (64-bit)' } else { 'Developer Edition (64-bit)' }
+                $result = & $installer -MediaPath $fixture -SqlEdition Developer
+                Assert ($result.Major -eq $global:PhaseTwoHostTest.sqlMajor -and $result.RestartRequired -eq $false) 'Newer SQL installation failed verification.'
+            }
+            Assert ($global:PhaseTwoHostTest.sqlSetups -eq ($before + 2)) 'Newer SQL media did not reach setup.'
+            $global:PhaseTwoHostTest.sqlInstalled = $true
+            & $installer -MediaPath $fixture -SqlEdition Developer | Out-Null
+            Assert ($global:PhaseTwoHostTest.sqlSetups -eq ($before + 2)) 'Existing SQL 2025 engine was reinstalled.'
+        }
+        finally {
+            $global:PhaseTwoHostTest.sqlInstalled = $false
+            $global:PhaseTwoHostTest.sqlMajor = 15
+            $global:PhaseTwoHostTest.sqlEdition = 'Developer Edition (64-bit)'
+            $global:PhaseTwoHostTest.sqlSetupProductVersion = '15.0.2000.5'
+        }
     }
     Test 'SQL installer preserves signature/version checks in Developer mode' {
         $before = $global:PhaseTwoHostTest.sqlSetups
         $global:PhaseTwoHostTest.sqlSignature = 'NotSigned'
         Assert-Throws { & $installer -MediaPath $fixture -SqlEdition Developer } 'signature'
-        $global:PhaseTwoHostTest.sqlSignature = 'Valid'; $global:PhaseTwoHostTest.sqlSetupProductVersion = '16.0.1000.6'
-        Assert-Throws { & $installer -MediaPath $fixture -SqlEdition Developer } 'not SQL Server 2019'
+        $global:PhaseTwoHostTest.sqlSignature = 'Valid'; $global:PhaseTwoHostTest.sqlSetupProductVersion = '14.0.1000.6'
+        Assert-Throws { & $installer -MediaPath $fixture -SqlEdition Developer } 'must be SQL Server 2019 or newer'
         $global:PhaseTwoHostTest.sqlSetupProductVersion = 'unknown'
-        Assert-Throws { & $installer -MediaPath $fixture -SqlEdition Developer } 'not SQL Server 2019'
+        Assert-Throws { & $installer -MediaPath $fixture -SqlEdition Developer } 'must be SQL Server 2019 or newer'
         Assert ($global:PhaseTwoHostTest.sqlSetups -eq $before) 'Invalid installer was launched.'
         $global:PhaseTwoHostTest.sqlSetupProductVersion = '15.0.2000.5'
     }
@@ -503,7 +531,7 @@ try {
         $global:PhaseTwoHostTest.sqlInstalled = $true
         $before = $global:PhaseTwoHostTest.sqlSetups
         & $installer -MediaPath $fixture -SqlEdition Developer | Out-Null
-        Assert-Throws { & $installer -MediaPath $fixture } 'Expected SQL Server 2019 EnterpriseCore'
+        Assert-Throws { & $installer -MediaPath $fixture } 'Expected SQL Server 2019 or newer EnterpriseCore'
         Assert ($global:PhaseTwoHostTest.sqlSetups -eq $before) 'Existing engine was reinstalled.'
         $global:PhaseTwoHostTest.sqlInstalled = $false
     }

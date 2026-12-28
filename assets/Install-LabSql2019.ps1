@@ -18,9 +18,10 @@ $sig=Get-AuthenticodeSignature $setup
 if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation'){throw 'Invalid SQL installer signature.'}
 $versionInfo=(Get-Item $setup).VersionInfo
 $productVersion=$null
-if (-not [version]::TryParse($versionInfo.ProductVersion,[ref]$productVersion) -or $productVersion.Major -ne 15) {
-    throw "Setup product version '$($versionInfo.ProductVersion)' is not SQL Server 2019 (15.x); file version '$($versionInfo.FileVersion)'. No installation performed."
+if (-not [version]::TryParse($versionInfo.ProductVersion,[ref]$productVersion) -or $productVersion.Major -lt 15) {
+    throw "Setup product version '$($versionInfo.ProductVersion)' must be SQL Server 2019 or newer (major 15+); file version '$($versionInfo.FileVersion)'. No installation performed."
 }
+if ($productVersion.Major -gt 15) { Write-Warning "Using SQL Server setup $productVersion instead of the original SQL Server 2019 lab baseline." }
 $args=@('/QUIET','/ACTION=Install','/FEATURES=SQLENGINE','/INSTANCENAME=MSSQLSERVER',
     '/INSTANCEID=MSSQLSERVER','/IACCEPTSQLSERVERLICENSETERMS','/UpdateEnabled=False',
     '/SQLSVCACCOUNT="NT Service\MSSQLSERVER"','/SQLSVCSTARTUPTYPE=Automatic',

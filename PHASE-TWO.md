@@ -296,7 +296,7 @@ credential storage is configured.
 - When RHEL is selected, authorized RHEL repositories/entitlements configured inside Linux before
   checkpoint 07 (agent dependencies, including Python if absent) and checkpoint
   08. Red Hat account details are not requested or copied by scripts.
-- When SQL is selected, authorized SQL Server 2019 **Enterprise Core** ISO on the host for checkpoint
+- When SQL is selected, authorized SQL Server 2019 or newer **Enterprise Core** ISO on the host for checkpoint
   08 by default, or **Developer** ISO with the explicit host option
   `-SqlEdition Developer` for non-production development/testing only.
   Evaluation media are not supported; editions are not silently substituted. SQL licensing and
@@ -497,10 +497,17 @@ Additional disks are not independent Azure storage arrays.
 
 The authorized SQL ISO is copied through PowerShell Direct and its copied hash
 is compared with the source (a transfer check, not independent media
-authentication). Existing engines must match SQL 2019 and the selected edition
+authentication). Existing engines must be SQL Server 2019 or newer and match the selected edition
 (Enterprise Core by default, Developer only when explicitly selected).
-Setup is Microsoft-signature-checked and its product version must be 15.x;
-the bootstrap executable's file version can start with `2019.0150` instead.
+Setup is Microsoft-signature-checked and accepts product major versions 15+
+(including SQL Server 2022/16.x and 2025/17.x), with a warning for newer media.
+The product version is checked, not the differently formatted file version.
+SQL Server 2025 Enterprise Developer and Standard Developer editions are accepted
+with `-SqlEdition Developer`. The `SQL2019-GUEST` name and legacy script names
+remain unchanged; they do not restrict the engine to SQL Server 2019.
+After updating scripts, use operator checkpoint 8 with `-RefreshHostStep` to
+generate a fresh bundle, run from its newly printed host folder, and collect
+the receipt without refreshing again.
 A requested restart blocks completion
 until you perform a planned **guest-only** restart and rerun. No automatic
 restart is performed. The existing SQL collector installer creates its
