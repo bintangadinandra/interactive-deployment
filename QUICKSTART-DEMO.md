@@ -292,27 +292,7 @@ deployment, the table shows registrations without the large public-key columns.
 If this command hangs or fails, resolve the CLI/API issue before running the
 checkpoint; `-SkipArcProbe` does not bypass this machine-list request.
 
-**Cloud Shell:**
-
-```powershell
-.\Start-Deployment.ps1 -Checkpoint 7 -UseRunCommandTransfer -SkipArcProbe
-```
-
-The next host command uses device-code sign-in. To use a client secret,
-follow the optional service-principal branch below **instead**.
-
-**Host PowerShell:** switch to the **new folder printed for checkpoint 7**:
-
-```powershell
-Set-Location '<printed-checkpoint-7-bundle-folder>'
-.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 7
-```
-
-Approve `ONBOARD` and complete the credential/device-code sign-ins as prompted.
-Matching existing Arc registrations are verified rather than disconnected
-and reinstalled.
-
-### Optional: service principal instead of device-code sign-in
+### Recommended: service-principal sign-in (Windows-only)
 
 For the Windows-only demo, customer IT can approve an **App registration**
 with **Azure Connected Machine Onboarding** on the lab resource group and a
@@ -355,7 +335,7 @@ can prevent temporary-file cleanup.
 `-UseServicePrincipal` applies **only to the host checkpoint-7 command**, not
 the Cloud Shell entry point. This first option supports Windows participants
 and client secrets only. A selection containing RHEL is explicitly rejected;
-the original device-code flow remains available.
+use the alternative device-code flow below for selections containing RHEL.
 
 For a one-guest re-onboarding test, remove its extensions before disconnecting.
 If you deleted its Arc resource in the portal, clear the local Arc registration
@@ -363,6 +343,29 @@ inside that guest with `azcmagent disconnect --force-local-only` before the test
 Do not delete the Hyper-V VM or uninstall its OS. See Microsoft's
 [disconnect instructions](https://learn.microsoft.com/en-us/azure/azure-arc/servers/uninstall-agent)
 and [service-principal onboarding requirements](https://learn.microsoft.com/en-us/azure/azure-arc/servers/onboard-service-principal).
+
+### Alternative: device-code sign-in
+
+Use this branch **instead** if customer policy permits device-code sign-in,
+or your selection includes RHEL. The script still defaults to device-code
+sign-in when `-UseServicePrincipal` is omitted.
+
+**Cloud Shell:**
+
+```powershell
+.\Start-Deployment.ps1 -Checkpoint 7 -UseRunCommandTransfer -SkipArcProbe
+```
+
+**Host PowerShell:** switch to the **new folder printed for checkpoint 7**:
+
+```powershell
+Set-Location '<printed-checkpoint-7-bundle-folder>'
+.\host\Invoke-PhaseTwoHost.ps1 -Checkpoint 7
+```
+
+Approve `ONBOARD` and complete the credential/device-code sign-ins as prompted.
+Matching existing Arc registrations are verified rather than disconnected
+and reinstalled.
 
 ### Collect the receipt (either authentication method)
 

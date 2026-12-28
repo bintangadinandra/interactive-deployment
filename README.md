@@ -3,6 +3,8 @@
 For the shortest path with one or two Windows guests, start with the
 [quick demo setup](QUICKSTART-DEMO.md). It covers checkpoints 1-9, adding guests
 later, and optional CPU/alert branches.
+For Windows-only Arc onboarding, [step 7](QUICKSTART-DEMO.md#7-onboard-arc-without-the-optional-execution-probes)
+presents service-principal sign-in first, with device-code sign-in as an alternative.
 
 Checkpoint 01 builds the Azure foundation. Checkpoint 02 provisions the private
 Windows host VM. Checkpoint 03 prepares its data disk, installs Hyper-V and
