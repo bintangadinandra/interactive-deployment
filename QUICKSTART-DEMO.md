@@ -461,6 +461,10 @@ For **Developer** SQL media, replace the host invocation with:
 Keep that edition option on SQL reruns. Review and approve `WORKLOADS`.
 For a first SQL installation, enter the actual **host ISO path** when prompted.
 Save the collector password securely and reuse the same password on reruns.
+The SQL host step also ensures `Log on as a batch job` for the local
+`HvSqlCollector` account before starting its task. `WORKLOADS` approves this
+targeted grant; existing rights, passwords and deny policies are preserved.
+Organization policy can still prevent the task from running.
 Only selected workloads are required; RHEL-only does not need SQL media.
 
 If SQL setup requests a reboot, perform the planned **guest-only** reboot and
@@ -539,8 +543,11 @@ monitoring and an E8 host with eight actual logical processors. D16 is refused.
   `WIN2019-GUEST,WIN2022-GUEST,WIN2025-GUEST-01,SQL2019-GUEST` at checkpoint 6,
   complete checkpoint 7, choose `-WorkloadMode CpuOnly` at checkpoint 8, then
   complete checkpoint 9. **No RHEL or SQL ISO/installation is required.**
-- **Full (existing default):** select all five guests and complete actual
-  SQL/RHEL workload installation at checkpoint 8 and monitoring at 9.
+- **Full (existing default):** select all four Windows guests and complete
+  actual SQL workload installation at checkpoint 8 and monitoring at 9.
+  RHEL is optional; if selected, complete its workload and monitoring too.
+  Windows-only Full mode retains SQL telemetry and checks SQL is running
+  before and after the scene. No switch to `CpuOnly` is needed.
 
 In either mode, WIN2019, WIN2022 and WIN2025 run four bounded workers each:
 12 competing guest vCPUs on 8 host processors. `SQL2019-GUEST` receives no

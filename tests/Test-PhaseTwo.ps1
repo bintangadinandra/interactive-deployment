@@ -618,7 +618,10 @@ try {
             Assert ((Get-Content "$phase\9-state.json" -Raw | ConvertFrom-Json).status -eq 'NeedsReverification') 'Mode change did not invalidate monitoring.'
             Assert ((Get-Content "$phase\10-state.json" -Raw | ConvertFrom-Json).status -eq 'NeedsReverification') 'Mode change did not invalidate the CPU scene.'
             Assert ((Get-Content "$phase\8-state.json" -Raw | ConvertFrom-Json).status -eq 'AwaitingHost') 'Full mode no longer requires real SQL workload installation.'
-            Assert-Throws { Assert-PhaseTwoCpuParticipants $fullPlan } 'original CPU scene requires'
+            Assert-PhaseTwoCpuParticipants $fullPlan
+            $incomplete = $fullPlan | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+            $incomplete.guests = @($incomplete.guests | Where-Object { $_ -ne 'SQL2019-GUEST' })
+            Assert-Throws { Assert-PhaseTwoCpuParticipants $incomplete } 'original CPU scene requires'
         }
         finally {
             [IO.File]::WriteAllText("$bundle\plan.json", $savedPlan)

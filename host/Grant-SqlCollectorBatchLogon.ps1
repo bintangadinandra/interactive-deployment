@@ -2,10 +2,14 @@
 param([Parameter(Mandatory = $true)][string]$ExpectedHostName)
 $ErrorActionPreference = 'Stop'
 if ($env:COMPUTERNAME -ne $ExpectedHostName) { throw "Run on Hyper-V host $ExpectedHostName." }
+$helperPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\guest-sql.ps1'
+if (-not (Test-Path -LiteralPath $helperPath)) { $helperPath = Join-Path $PSScriptRoot 'guest-sql.ps1' }
+$helperSource = Get-Content -LiteralPath $helperPath -Raw -ErrorAction Stop
 $credential = Get-Credential -UserName 'SQL2019-GUEST\labadmin' -Message 'SQL guest administrator password'
 if (-not $credential) { throw 'Credential prompt cancelled.' }
 try {
-    Invoke-Command -VMName SQL2019-GUEST -Credential $credential -ScriptBlock {
+    Invoke-Command -VMName SQL2019-GUEST -Credential $credential -ArgumentList $helperSource -ScriptBlock {
+        param($SqlHelperSource)
         $ErrorActionPreference = 'Stop'
         if ($env:COMPUTERNAME -ne 'SQL2019-GUEST') { throw 'Unexpected guest identity.' }
         $user = Get-LocalUser -Name HvSqlCollector
@@ -15,67 +19,8 @@ try {
         if ($principal.Translate([Security.Principal.SecurityIdentifier]).Value -ne $user.SID.Value) {
             throw 'Collector task is configured for a different account. No permissions changed.'
         }
-        if (-not ('ArcMonitor.BatchLogon' -as [type])) {
-            Add-Type -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-using System.Security.Principal;
-namespace ArcMonitor {
-    public static class BatchLogon {
-        [StructLayout(LayoutKind.Sequential)]
-        struct Attributes {
-            public uint Length;
-            public IntPtr RootDirectory, ObjectName;
-            public uint Flags;
-            public IntPtr SecurityDescriptor, SecurityQualityOfService;
-        }
-        [StructLayout(LayoutKind.Sequential)]
-        struct UnicodeString {
-            public ushort Length, MaximumLength;
-            public IntPtr Buffer;
-        }
-        [DllImport("advapi32.dll")]
-        static extern uint LsaOpenPolicy(IntPtr system, ref Attributes attributes,
-            uint access, out IntPtr policy);
-        [DllImport("advapi32.dll")]
-        static extern uint LsaAddAccountRights(IntPtr policy, byte[] sid,
-            UnicodeString[] rights, uint count);
-        [DllImport("advapi32.dll")]
-        static extern uint LsaNtStatusToWinError(uint status);
-        [DllImport("advapi32.dll")]
-        static extern uint LsaClose(IntPtr policy);
-        static void Check(uint status) {
-            if (status != 0) throw new Win32Exception((int)LsaNtStatusToWinError(status));
-        }
-        public static void Grant(string sidText) {
-            var sid = new SecurityIdentifier(sidText);
-            var bytes = new byte[sid.BinaryLength];
-            sid.GetBinaryForm(bytes, 0);
-            var attributes = new Attributes();
-            attributes.Length = (uint)Marshal.SizeOf(typeof(Attributes));
-            IntPtr policy = IntPtr.Zero, buffer = IntPtr.Zero;
-            try {
-                Check(LsaOpenPolicy(IntPtr.Zero, ref attributes, 0x810, out policy));
-                const string right = "SeBatchLogonRight";
-                buffer = Marshal.StringToHGlobalUni(right);
-                var name = new UnicodeString {
-                    Length = (ushort)(right.Length * 2),
-                    MaximumLength = (ushort)((right.Length + 1) * 2),
-                    Buffer = buffer
-                };
-                Check(LsaAddAccountRights(policy, bytes, new[] { name }, 1));
-            } finally {
-                if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
-                if (policy != IntPtr.Zero) Check(LsaClose(policy));
-            }
-        }
-    }
-}
-'@
-        }
-        [ArcMonitor.BatchLogon]::Grant($user.SID.Value)
-        Write-Host 'Granted batch logon to SQL2019-GUEST\HvSqlCollector only. Existing allow/deny rules and passwords are unchanged.'
+        . ([scriptblock]::Create($SqlHelperSource))
+        Grant-LabSqlCollectorBatchLogon
         Start-ScheduledTask -TaskName HV-SQL-Memory-Collector
         for ($i = 0; $i -lt 6; $i++) {
             Start-Sleep -Seconds 5

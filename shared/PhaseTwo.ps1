@@ -49,8 +49,8 @@ function Assert-PhaseTwoCpuParticipants {
         }
         return
     }
-    foreach ($guest in 'WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST', 'RHEL94-GUEST') {
-        if ($guest -notin $machines) { throw 'The original CPU scene requires all five selected guests, SQL/RHEL workloads and an E8 host. Monitoring smaller demos remains available at checkpoint 9.' }
+    foreach ($guest in 'WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST') {
+        if ($guest -notin $machines) { throw 'The original CPU scene requires all four Windows guests, the SQL workload and an E8 host. RHEL is optional. Monitoring smaller demos remains available at checkpoint 9.' }
     }
 }
 

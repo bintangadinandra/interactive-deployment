@@ -11,6 +11,72 @@ function Assert-LabSql2019Edition {
         throw "Expected SQL Server 2019 or newer $SqlEdition; found '$Edition' (major $Major). No edition conversion or PAYG enrollment is performed."
     }
 }
+function Grant-LabSqlCollectorBatchLogon {
+    if ($env:COMPUTERNAME -ne 'SQL2019-GUEST') { throw 'Batch logon repair may run only on SQL2019-GUEST.' }
+    $user = Get-LocalUser -Name HvSqlCollector -ErrorAction Stop
+    if (-not $user.Enabled) { throw 'HvSqlCollector is disabled. No batch-logon rights changed.' }
+    if (-not ('ArcMonitor.BatchLogon' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+namespace ArcMonitor {
+    public static class BatchLogon {
+        [StructLayout(LayoutKind.Sequential)]
+        struct Attributes {
+            public uint Length;
+            public IntPtr RootDirectory, ObjectName;
+            public uint Flags;
+            public IntPtr SecurityDescriptor, SecurityQualityOfService;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct UnicodeString {
+            public ushort Length, MaximumLength;
+            public IntPtr Buffer;
+        }
+        [DllImport("advapi32.dll")]
+        static extern uint LsaOpenPolicy(IntPtr system, ref Attributes attributes,
+            uint access, out IntPtr policy);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaAddAccountRights(IntPtr policy, byte[] sid,
+            UnicodeString[] rights, uint count);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaNtStatusToWinError(uint status);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaClose(IntPtr policy);
+        static void Check(uint status) {
+            if (status != 0) throw new Win32Exception((int)LsaNtStatusToWinError(status));
+        }
+        public static void Grant(string sidText) {
+            var sid = new SecurityIdentifier(sidText);
+            var bytes = new byte[sid.BinaryLength];
+            sid.GetBinaryForm(bytes, 0);
+            var attributes = new Attributes();
+            attributes.Length = (uint)Marshal.SizeOf(typeof(Attributes));
+            IntPtr policy = IntPtr.Zero, buffer = IntPtr.Zero;
+            try {
+                Check(LsaOpenPolicy(IntPtr.Zero, ref attributes, 0x810, out policy));
+                const string right = "SeBatchLogonRight";
+                buffer = Marshal.StringToHGlobalUni(right);
+                var name = new UnicodeString {
+                    Length = (ushort)(right.Length * 2),
+                    MaximumLength = (ushort)((right.Length + 1) * 2),
+                    Buffer = buffer
+                };
+                Check(LsaAddAccountRights(policy, bytes, new[] { name }, 1));
+            } finally {
+                if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+                if (policy != IntPtr.Zero) Check(LsaClose(policy));
+            }
+        }
+    }
+}
+'@
+    }
+    [ArcMonitor.BatchLogon]::Grant($user.SID.Value)
+    Write-Host 'Ensured batch logon for SQL2019-GUEST\HvSqlCollector. Existing rights, deny policies and passwords are unchanged.'
+}
 function Invoke-LabSql {
     param([string]$Query,[int]$TimeoutSeconds=120)
     $c=New-Object Data.SqlClient.SqlConnection('Server=localhost;Integrated Security=true;Application Name=HV-LabKit;Connect Timeout=15')

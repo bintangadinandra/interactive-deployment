@@ -7,6 +7,7 @@ $secure=if($CollectorPassword){$CollectorPassword}else{Read-Host 'Private HvSqlC
 if(-not(Get-LocalUser $user -ErrorAction SilentlyContinue)){
     New-LocalUser -Name $user -Password $secure -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
 }
+Grant-LabSqlCollectorBatchLogon
 Copy-Item "$PSScriptRoot\memory-collector.ps1" "$root\memory-collector.ps1" -Force
 if(-not(Test-Path "$root\stage.txt")){[IO.File]::WriteAllText("$root\stage.txt",'idle')}
 & icacls.exe $root /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "SQL2019-GUEST\${user}:(OI)(CI)RX" | Out-Null

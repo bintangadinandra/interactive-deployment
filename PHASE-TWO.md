@@ -485,7 +485,8 @@ are not deleted or disabled and may continue incurring charges.
 ### Full workload installation (default)
 
 On the host, `WORKLOADS` approves SQL disks, installation/license terms and
-collectors, plus RHEL packages/services. SQL data/log VHDXs are dynamic 64/32 GiB
+collectors, including `Log on as a batch job` for `SQL2019-GUEST\HvSqlCollector`
+only, plus RHEL packages/services. SQL data/log VHDXs are dynamic 64/32 GiB
 on the existing host disk. Only unambiguous blank disks are initialized;
 existing mismatched volumes, unknown attachments and orphan VHDXs block changes.
 For a uniquely selected blank non-system disk, Windows offline/read-only flags
@@ -514,15 +515,23 @@ restart is performed. The existing SQL collector installer creates its
 least-privilege collector account, demo databases and scheduled task; enter the
 **same account password on reruns**. It sets the SQL memory ceiling to 80% of
 guest RAM after a headroom check and verifies fresh JSON output.
+Before registering/starting the collector task, checkpoint 08 ensures
+`SeBatchLogonRight` for the enabled local `HvSqlCollector` account by SID.
+This is idempotent and preserves all other account rights, existing policy
+entries and passwords. It does not grant administrator membership or remove
+deny policies. Failure to grant the right stops setup explicitly; organization
+policy can still override the local grant and prevent task startup.
 The continuous collector task allows battery power, does not stop on a power
 transition, and starts when available. Verification waits up to two minutes for
 a Running task and a newly written, parseable JSON row; old log files do not
 count. Failure reports the task state, hexadecimal LastTaskResult and collector
 errors. `0x00041303` means the task has not run, not that SQL must be reinstalled.
 If task History reports `0x80070569` (Win32 1385), the account lacks the required
-logon type. With authorization to change local user rights, copy
-[Grant-SqlCollectorBatchLogon.ps1](host/Grant-SqlCollectorBatchLogon.ps1) to the
-host and run it in elevated PowerShell:
+logon type. Checkpoint 08 now grants the local allow right automatically.
+For a separate repair with authorization to change local user rights, run
+[Grant-SqlCollectorBatchLogon.ps1](host/Grant-SqlCollectorBatchLogon.ps1) from
+the checkout on the host, or copy it and [guest-sql.ps1](assets/guest-sql.ps1)
+into the same host folder, then run in elevated PowerShell:
 
 ```powershell
 .\Grant-SqlCollectorBatchLogon.ps1 -ExpectedHostName vm-yourprefix
@@ -647,8 +656,11 @@ Monitoring must have been verified by checkpoint 09 in the copied bundle;
 that verification no longer expires after 30 minutes. It is not a live health
 check: inspect recent telemetry before a demonstration and rerun checkpoint 09
 if collection appears broken. The scene requires E8 configuration and eight actual host logical processors.
-In default `Full` mode it requires the full five-guest selection and both installed
-workloads. In `CpuOnly` mode, selected at checkpoint 08, it instead requires
+In default `Full` mode it requires all four Windows guests and the installed SQL
+workload. RHEL is optional; if selected, its workload must also be installed and
+is checked before and after the scene. Windows-only Full mode preserves the
+existing SQL monitoring; there is no need to switch workload modes or repeat
+checkpoints 08-09 solely to omit RHEL. In `CpuOnly` mode, selected at checkpoint 08, it requires
 `WIN2019-GUEST`, `WIN2022-GUEST`, `WIN2025-GUEST-01` and `SQL2019-GUEST`, with no
 RHEL or SQL engine/media. SQL2019-GUEST is checked as a reachable passive Windows
 observer before and after the load, not as a running SQL service.
@@ -658,8 +670,8 @@ checkpoint 10 reports its missing prerequisites. D16 is refused:
 resize or more aggressive load.
 
 `LOAD` approves 30-900 seconds of four bounded workers on each of the three
-Windows neighbours. In Full mode, SQL stays running and RHEL nginx/observers
-are checked before and after; CPU-only mode makes no application-health or
+Windows neighbours. In Full mode, SQL stays running and, when selected,
+RHEL nginx/observers are checked before and after; CPU-only mode makes no application-health or
 SQL-query/Linux-HTTP-latency claim. Only recorded worker PIDs with matching creation times are
 cleaned up. Each worker also self-expires if the console is interrupted.
 Cleanup errors are reported, not converted into success.

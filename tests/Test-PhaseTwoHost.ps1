@@ -387,6 +387,139 @@ try {
     }
     $env:COMPUTERNAME = 'SQL2019-GUEST'
     . "$root\assets\guest-sql.ps1"
+    # Replace only the native LSA boundary; never modify local user rights in offline tests.
+    Add-Type -TypeDefinition @'
+namespace ArcMonitor {
+    public static class BatchLogon {
+        public static int Calls;
+        public static string LastSid;
+        public static bool Fail;
+        public static void Grant(string sid) {
+            Calls++;
+            LastSid = sid;
+            if (Fail) throw new System.InvalidOperationException("Offline LSA access denied");
+        }
+    }
+}
+'@
+    Test 'Batch-logon helper targets only the enabled collector and is safe to rerun' {
+        & {
+            $state = @{ enabled = $true; missing = $false }
+            function Get-LocalUser {
+                param($Name, $ErrorAction)
+                Assert ($Name -eq 'HvSqlCollector') 'Batch logon targeted another account.'
+                if ($state.missing) { throw 'Offline collector account missing' }
+                return @{ Enabled = $state.enabled; SID = @{ Value = 'S-1-5-21-1-2-3-1001' } }
+            }
+            $before = [ArcMonitor.BatchLogon]::Calls
+            Grant-LabSqlCollectorBatchLogon
+            Grant-LabSqlCollectorBatchLogon
+            Assert ([ArcMonitor.BatchLogon]::Calls -eq ($before + 2) -and [ArcMonitor.BatchLogon]::LastSid -eq 'S-1-5-21-1-2-3-1001') 'Rerun did not ensure the collector SID.'
+            $state.enabled = $false
+            Assert-Throws { Grant-LabSqlCollectorBatchLogon } 'disabled'
+            $state.missing = $true
+            Assert-Throws { Grant-LabSqlCollectorBatchLogon } 'account missing'
+            $env:COMPUTERNAME = 'vm-demo'
+            try { Assert-Throws { Grant-LabSqlCollectorBatchLogon } 'only on SQL2019-GUEST' }
+            finally { $env:COMPUTERNAME = 'SQL2019-GUEST' }
+            Assert ([ArcMonitor.BatchLogon]::Calls -eq ($before + 2)) 'Rejected repair reached native LSA.'
+        }
+    }
+    Test 'Collector installation grants batch logon before task registration and fails explicitly on denied grants' {
+        & {
+            $collectorAst = [Management.Automation.Language.Parser]::ParseFile(
+                "$root\assets\Install-LabSqlMemoryCollector.ps1", [ref]$tokens, [ref]$errors)
+            $body = @($collectorAst.EndBlock.Statements | Where-Object {
+                $_ -isnot [Management.Automation.Language.PipelineAst] -or
+                $_.PipelineElements[0] -isnot [Management.Automation.Language.CommandAst] -or
+                $_.PipelineElements[0].InvocationOperator -ne [Management.Automation.Language.TokenKind]::Dot
+            } | ForEach-Object { $_.Extent.Text }) -join "`n"
+            $installCollector = [scriptblock]::Create($collectorAst.ParamBlock.Extent.Text + "`n" + $body)
+            $state = @{ exists = $true; created = 0; registered = 0; started = 0; grantsBeforeRun = 0 }
+            function Get-LocalUser {
+                param($Name, $ErrorAction)
+                Assert ($Name -eq 'HvSqlCollector') 'Unexpected collector account.'
+                if ($state.exists) { return @{ Enabled = $true; SID = @{ Value = 'S-1-5-21-1-2-3-1001' } } }
+            }
+            function New-LocalUser {
+                param($Name, $Password, [switch]$PasswordNeverExpires, [switch]$UserMayNotChangePassword)
+                Assert ($Name -eq 'HvSqlCollector') 'Created another account.'
+                $state.exists = $true; $state.created++
+            }
+            function New-Item { param($ItemType, $Path, [switch]$Force) }
+            function Copy-Item { param($Path, $Destination, [switch]$Force) }
+            function Test-Path { param($Path); return $true }
+            function icacls.exe { $global:LASTEXITCODE = 0 }
+            function Invoke-LabSql { param($Query) }
+            function Invoke-LabSqlScalar {
+                param($Query)
+                if ($Query -like '*total_physical_memory*') { return 12288 }
+                return 6000
+            }
+            function New-ScheduledTaskAction { param($Execute, $Argument); return @{ Execute = $Execute } }
+            function New-ScheduledTaskTrigger { param([switch]$AtStartup); return @{ AtStartup = $true } }
+            function New-ScheduledTaskSettingsSet {
+                param($ExecutionTimeLimit, $RestartCount, $RestartInterval, $MultipleInstances,
+                    [switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries, [switch]$StartWhenAvailable)
+                return @{}
+            }
+            function Register-ScheduledTask {
+                param($TaskName, $Action, $Trigger, $Settings, $User, $Password, $RunLevel, [switch]$Force)
+                Assert ($User -eq 'SQL2019-GUEST\HvSqlCollector' -and $RunLevel -eq 'Limited') 'Task did not retain its least-privilege account.'
+                Assert ([ArcMonitor.BatchLogon]::Calls -gt $state.grantsBeforeRun -and -not [ArcMonitor.BatchLogon]::Fail) 'Task registered before a successful grant.'
+                $state.registered++
+            }
+            function Start-ScheduledTask { param($TaskName); $state.started++ }
+            function Wait-LabSqlMemoryCollector {
+                param($StartedUtc)
+                return @{ LastWriteTime = [datetime]::UtcNow }
+            }
+            $secret = ConvertTo-SecureString 'OfflineTestOnly!' -AsPlainText -Force
+            try {
+                $state.grantsBeforeRun = [ArcMonitor.BatchLogon]::Calls
+                & $installCollector -CollectorPassword $secret
+                Assert ($state.created -eq 0 -and $state.registered -eq 1 -and $state.started -eq 1) 'Existing collector installation did not start.'
+                $state.exists = $false
+                $state.grantsBeforeRun = [ArcMonitor.BatchLogon]::Calls
+                & $installCollector -CollectorPassword $secret
+                Assert ($state.created -eq 1 -and $state.registered -eq 2 -and $state.started -eq 2) 'New account was not granted batch logon before start.'
+                [ArcMonitor.BatchLogon]::Fail = $true
+                Assert-Throws { & $installCollector -CollectorPassword $secret } 'Offline LSA access denied'
+                Assert ($state.registered -eq 2 -and $state.started -eq 2) 'Denied grant still registered or started a task.'
+            }
+            finally { [ArcMonitor.BatchLogon]::Fail = $false; $secret.Dispose() }
+        }
+    }
+    Test 'Standalone batch-logon repair reuses the shared helper and validates the task account' {
+        & {
+            $repairAst = [Management.Automation.Language.Parser]::ParseFile(
+                "$root\host\Grant-SqlCollectorBatchLogon.ps1", [ref]$tokens, [ref]$errors)
+            $remote = $repairAst.Find({
+                param($node)
+                $node -is [Management.Automation.Language.ScriptBlockExpressionAst] -and
+                $node.ScriptBlock.ParamBlock.Parameters[0].Name.VariablePath.UserPath -eq 'SqlHelperSource'
+            }, $true).ScriptBlock.GetScriptBlock()
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $state = @{ principal = $identity.Name; started = 0 }
+            function Get-LocalUser {
+                param($Name, $ErrorAction)
+                Assert ($Name -eq 'HvSqlCollector') 'Repair targeted another account.'
+                return @{ Enabled = $true; SID = $identity.User }
+            }
+            function Get-ScheduledTask {
+                param($TaskName)
+                return @{ State = 'Running'; Principal = @{ UserId = $state.principal } }
+            }
+            function Start-ScheduledTask { param($TaskName); $state.started++ }
+            $source = [IO.File]::ReadAllText("$root\assets\guest-sql.ps1")
+            $before = [ArcMonitor.BatchLogon]::Calls
+            & $remote -SqlHelperSource $source
+            Assert ([ArcMonitor.BatchLogon]::Calls -eq ($before + 1) -and $state.started -eq 1) 'Standalone repair did not grant through the shared helper.'
+            $state.principal = 'NT AUTHORITY\SYSTEM'
+            Assert-Throws { & $remote -SqlHelperSource $source } 'different account'
+            Assert ([ArcMonitor.BatchLogon]::Calls -eq ($before + 1) -and $state.started -eq 1) 'Mismatched task account received a grant or start.'
+        }
+    }
     Test 'Collector waits for delayed task start and accepts a fresh parseable row' {
         $global:PhaseTwoHostTest.collectorLogs = @([pscustomobject]@{
             FullName = 'C:\HV-Demo\logs\sql-memory-test.json'; Length = 24
@@ -535,7 +668,7 @@ try {
         Assert ($global:PhaseTwoHostTest.sqlSetups -eq $before) 'Existing engine was reinstalled.'
         $global:PhaseTwoHostTest.sqlInstalled = $false
     }
-    Test 'CPU-only host scene keeps a Windows observer and preserves Full service checks and bounded cleanup' {
+    Test 'CPU scene supports Windows-only Full mode and preserves selected workload health checks and cleanup' {
         & {
             $switch = $ast.Find({
                 param($node)
@@ -550,6 +683,7 @@ try {
             $global:PhaseTwoHostTest.serviceChecks = 0
             $global:PhaseTwoHostTest.linuxChecks = 0
             $global:PhaseTwoHostTest.sessionsClosed = 0
+            $sqlServiceRunning = $true
             function Read-Host { param($Prompt); return 'LOAD' }
             function Get-CimInstance { param($ClassName); return @{ NumberOfLogicalProcessors = $logical } }
             function Get-PhaseTwoCredential { param($Machine); Get-Credential -UserName labadmin }
@@ -560,7 +694,11 @@ try {
             }
             function Remove-PSSession { param($Session); $global:PhaseTwoHostTest.sessionsClosed++ }
             function Invoke-LinuxAction { param($Action); $global:PhaseTwoHostTest.linuxChecks++ }
-            function Get-Service { param($Name); $global:PhaseTwoHostTest.serviceChecks++; return @{ Status = 'Running' } }
+            function Get-Service {
+                param($Name)
+                $global:PhaseTwoHostTest.serviceChecks++
+                return @{ Status = $(if ($sqlServiceRunning) { 'Running' } else { 'Stopped' }) }
+            }
             function Invoke-Command {
                 param($VMName, $Credential, [object[]]$ArgumentList, [scriptblock]$ScriptBlock, $Session)
                 if ($Session) {
@@ -577,15 +715,21 @@ try {
             }
             $env:COMPUTERNAME = 'vm-demo'
             try {
-                foreach ($mode in 'CpuOnly', 'Full') {
+                foreach ($case in @(
+                    @{ mode = 'CpuOnly'; rhel = $false },
+                    @{ mode = 'Full'; rhel = $false },
+                    @{ mode = 'Full'; rhel = $true }
+                )) {
+                    $mode = $case.mode
                     $plan = [pscustomobject]@{
                         hostName = 'vm-demo'; hostVmSize = 'Standard_E8s_v6'; workloadMode = $mode
                         monitoringVerifiedUtc = [datetime]::UtcNow.ToString('o'); selectionRevision = ('a' * 32)
                         guests = @('WIN2019-GUEST', 'WIN2022-GUEST', 'WIN2025-GUEST-01', 'SQL2019-GUEST')
                     }
-                    if ($mode -eq 'Full') { $plan.guests += 'RHEL94-GUEST' }
+                    if ($case.rhel) { $plan.guests += 'RHEL94-GUEST' }
                     $receipt = @{}
                     $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+                    $global:PhaseTwoHostTest.serviceChecks = 0; $global:PhaseTwoHostTest.linuxChecks = 0
                     & $scene -PSScriptRoot $fixture
                     Assert ($receipt.seconds -eq 30 -and $receipt.startedUtc -and $receipt.workloadMode -eq $mode) 'Scene lost its mode or bounded observation window.'
                     Assert ($global:PhaseTwoHostTest.started -eq 12 -and $global:PhaseTwoHostTest.stopped.Count -eq 12) 'Wrong bounded worker/cleanup count.'
@@ -594,10 +738,18 @@ try {
                         Assert ($global:PhaseTwoHostTest.serviceChecks -eq 0 -and $global:PhaseTwoHostTest.linuxChecks -eq 0) 'CPU-only path still requires SQL or RHEL applications.'
                     }
                     else {
-                        Assert ($global:PhaseTwoHostTest.serviceChecks -eq 2 -and $global:PhaseTwoHostTest.linuxChecks -eq 2) 'Full scene skipped SQL/RHEL health checks.'
+                        $expectedLinuxChecks = if ($case.rhel) { 2 } else { 0 }
+                        Assert ($global:PhaseTwoHostTest.serviceChecks -eq 2 -and $global:PhaseTwoHostTest.linuxChecks -eq $expectedLinuxChecks) 'Full scene did not preserve selected SQL/RHEL health checks.'
                     }
                     $global:PhaseTwoHostTest.observerChecks = 0
                 }
+                $plan.guests = @($plan.guests | Where-Object { $_ -ne 'RHEL94-GUEST' })
+                $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
+                $sqlServiceRunning = $false
+                Assert-Throws { & $scene -PSScriptRoot $fixture } 'SQL must remain running'
+                Assert ($global:PhaseTwoHostTest.started -eq 0) 'Full Windows-only scene started load with SQL stopped.'
+                $sqlServiceRunning = $true
+                $global:PhaseTwoHostTest.observerChecks = 0
                 $plan.workloadMode = 'CpuOnly'
                 $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()
                 $plan.hostVmSize = 'Standard_D16s_v6'
@@ -607,7 +759,7 @@ try {
                 Assert ($global:PhaseTwoHostTest.started -eq 0) 'Unsupported host started workers.'
                 $logical = 8; $global:PhaseTwoHostTest.observerFails = $true
                 Assert-Throws { & $scene -PSScriptRoot $fixture } 'Observer became unreachable'
-                Assert ($global:PhaseTwoHostTest.stopped.Count -eq 12 -and $global:PhaseTwoHostTest.sessionsClosed -eq 3) 'Observer failure bypassed bounded cleanup or session disposal.'
+                Assert ($global:PhaseTwoHostTest.stopped.Count -eq 12 -and $global:PhaseTwoHostTest.sessionsClosed -eq 5) 'Observer failure bypassed bounded cleanup or session disposal.'
             }
             finally {
                 $global:PhaseTwoHostTest.started = 0; $global:PhaseTwoHostTest.stopped = @()

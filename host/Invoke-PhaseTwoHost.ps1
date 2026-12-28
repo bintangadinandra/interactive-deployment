@@ -216,6 +216,9 @@ try {
             if ('SQL' -in $workloads -and $SqlEdition -eq 'Developer' -and $Workload -in 'All', 'SQL') {
                 Write-Warning 'Developer Edition is restricted to non-production development/testing. This is not an Enterprise Core licensing demonstration.'
             }
+            if ('SQL' -in $workloads -and $Workload -in 'All', 'SQL') {
+                Write-Host 'WORKLOADS also approves ensuring Log on as a batch job for SQL2019-GUEST\HvSqlCollector only; existing rights and deny policies are preserved.'
+            }
             if ((Read-Host 'Type WORKLOADS to approve package installation, SQL disks, SQL license terms, and collectors') -cne 'WORKLOADS') { throw 'Workloads not approved.' }
             if ('SQL' -in $workloads -and $Workload -in 'All', 'SQL') {
                 $receipt.parts.Remove('SQL')
@@ -239,6 +242,7 @@ try {
             $logical = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
             if ($plan.hostVmSize -notin 'Standard_E8s_v6', 'Standard_E8s_v7' -or $logical -ne 8) { throw 'This 12-worker scene requires the planned E8 host with eight logical processors. No automatic resize or heavier scene.' }
             $cpuOnly = (Get-PhaseTwoWorkloadMode $plan) -eq 'CpuOnly'
+            $hasRhel = 'RHEL94-GUEST' -in @(Get-PhaseTwoMachines $plan)
             $receipt.workloadMode = Get-PhaseTwoWorkloadMode $plan
             $verifyObserver = {
                 param([bool]$CpuOnly)
@@ -254,13 +258,18 @@ try {
                     Write-Host "Runs four bounded workers on each of three Windows guests for $Seconds seconds. SQL2019-GUEST is a passive Windows observer, not a verified SQL server. No RHEL workload is required."
                 }
                 else {
-                    Invoke-LinuxAction VerifyWorkload
-                    Write-Host "Runs four bounded workers on each of three Windows guests for $Seconds seconds. SQL is not loaded; RHEL stays the light victim."
+                    if ($hasRhel) {
+                        Invoke-LinuxAction VerifyWorkload
+                        Write-Host "Runs four bounded workers on each of three Windows guests for $Seconds seconds. SQL is not loaded; RHEL stays the light victim."
+                    }
+                    else {
+                        Write-Host "Runs four bounded workers on each of three Windows guests for $Seconds seconds. SQL stays running as a passive observer; no RHEL is selected."
+                    }
                 }
                 if ((Read-Host "Type LOAD to approve CPU contention for $Seconds seconds") -cne 'LOAD') { throw 'CPU scene not approved.' }
                 $receipt.startedUtc = [datetime]::UtcNow.ToString('o')
                 & "$PSScriptRoot\assets\Start-LabCpuScene.ps1" -ExpectedHostName $plan.hostName -Seconds $Seconds
-                if (-not $cpuOnly) { Invoke-LinuxAction VerifyWorkload }
+                if (-not $cpuOnly -and $hasRhel) { Invoke-LinuxAction VerifyWorkload }
                 Invoke-Command -Session $sqlSession -ScriptBlock $verifyObserver -ArgumentList $cpuOnly
                 $receipt.seconds = $Seconds
             }
