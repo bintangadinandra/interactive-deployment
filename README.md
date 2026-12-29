@@ -28,6 +28,9 @@ Group after separate approval. It runs only on the operator PC; see
 
 See [Checkpoints 06-10](PHASE-TWO.md) for phase-two prerequisites, the bundle
 transfer workflow, approvals, state and recovery.
+After monitoring is configured, use the [Log Analytics KQL exploration guide](LOG-ANALYTICS-KQL.md)
+to investigate telemetry freshness, CPU contention, SQL memory and Windows events
+behind the workbook.
 
 ## Run
 

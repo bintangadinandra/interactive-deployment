@@ -640,6 +640,11 @@ Query errors fail explicitly; missing data times out with a Failed state, not
 Completed. Fix the issue and rerun checkpoint 09. It does not backfill old data.
 Ingestion and retention incur Azure charges.
 
+For hands-on workspace queries and a customer demonstration sequence, see the
+[Log Analytics KQL exploration guide](LOG-ANALYTICS-KQL.md). It covers the existing
+tables and explains the distinction between infrastructure telemetry and the
+checkpoint-10 SQL latency samples, which are not ingested into the workspace.
+
 Checkpoint 09 does not deploy alerts, email, SQL Arc extension/PAYG, Grafana,
 Update Manager, Change Tracking, report automation or customer policy changes.
 Optional checkpoint 11 adds only the three alerts and email group described below.
